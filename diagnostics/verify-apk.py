@@ -21,6 +21,16 @@ for library in libraries:
     has_interpreter = "/system/bin/linker64" in info
     if has_interpreter == (library.name in {"libdiag_device.so", "libdiag_presentation.so"}):
         raise SystemExit(f"Unexpected interpreter: {library}")
+    if library.name == "libdiag_presentation.so":
+        symbols = subprocess.check_output([tool, "--dyn-syms", "--wide", str(library)], text=True)
+        exports = {
+            match.group(1) for line in symbols.splitlines()
+            if (match := re.search(r"\b(?:GLOBAL|WEAK)\s+(?:DEFAULT|PROTECTED)\s+(?!UND\b)\S+\s+(\S+)$", line))
+        }
+        prefix = "Java_com_nandogaming_ascension_diagnostics_PresentationActivity_"
+        expected_exports = {prefix + name for name in ("open", "frame", "allocated", "close")}
+        if exports != expected_exports:
+            raise SystemExit(f"Unexpected presentation exports: {sorted(exports)}")
 if archive:
     with zipfile.ZipFile(archive[0]) as apk:
         expected = {f"lib/arm64-v8a/{library.name}" for library in libraries}

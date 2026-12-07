@@ -60,3 +60,11 @@ A sessão Android termina com erro explícito se as extensões ou os pontos de e
 Ao reabrir o app, a Activity principal consulta o histórico de saída do processo `:presentation` e anexa ao log o motivo, o status, o PID e a descrição fornecidos pelo Android. O ZIP também inclui o tombstone nativo mais recente recuperado, quando o Android oferece o arquivo e ele cabe em 1 MiB. Caso a Activity seja encerrada pelo sistema sem um tombstone, o último marco persistido e os metadados de saída ainda podem ajudar no diagnóstico.
 
 A compilação incremental do v0.4.1 confirmou ARM64/API 35, assinatura APK v2 e alinhamento de 16 KiB nos 14 ELF. O SHA-256 da cópia local é `0cc90e95b97e0ce65b613980cc17a0390c0106933d4efe44b6905e2be1ec7b54`. Para isolar a falha no POCO F5, basta abrir a apresentação uma vez, reabrir o app caso feche e usar **Exportar log e quadros (ZIP)**. O reteste da apresentação e a confirmação da causa ainda dependem dessa execução. As baterias de runtime e offscreen do v0.4 já foram registradas.
+
+## Correção do carregamento JNI no v0.4.2
+
+Os ZIPs do v0.4.1 confirmam 10/10 PASS no runtime e 14/14 PASS no RSX offscreen. O tombstone registra que o processo `:presentation` recebeu SIGABRT em `System.loadLibrary`, antes da inicialização Vulkan. O `JNI_OnLoad` incorporado pelo arquivo estático SDL2 chamou `FindClass` com uma exceção pendente por ausência de `org.libsdl.app.SDLActivity`.
+
+A Activity de diagnóstico fornece a superfície por ANativeWindow e possui suas próprias entradas JNI. O script de versão do linker limita os símbolos públicos de `libdiag_presentation.so` às quatro entradas da Activity. O SDL2 permanece vinculado internamente, sem expor sua inicialização ao ART. O verificador do APK rejeita qualquer exportação inesperada dessa biblioteca.
+
+A validação local recompilou somente `diag_presentation` para ARM64. A verificação ELF rejeitou o binário do v0.4.1 com `JNI_OnLoad` exportado e aceitou o novo binário com as quatro entradas JNI e segmentos alinhados a 16 KiB. O APK é gerado apenas pelo GitHub Actions. O teste de apresentação no POCO F5 continua pendente.

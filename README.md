@@ -21,7 +21,7 @@ Use Linux x86-64 with CMake, Ninja, Python, JDK 21, Android SDK API 35 and Build
 diagnostics/build-apk.sh "$PWD/out/diagnostics"
 ```
 
-The script builds the synthetic ARM64 fixtures and produces `Ascension-Runtime-Test-v0.4.1-arm64.apk`. For individual native build commands and Linux graphics validation, see the [Phase 4 presentation report](docs/PHASE_4_1_REPORT.md).
+The script builds the synthetic ARM64 fixtures and produces `Ascension-Runtime-Test-v0.4.2-arm64.apk`. For individual native build commands and Linux graphics validation, see the [Phase 4 presentation report](docs/PHASE_4_1_REPORT.md).
 
 ## Credits
 

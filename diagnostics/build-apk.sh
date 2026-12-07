@@ -54,7 +54,7 @@ for attempt in 1 2 3; do
     fi
     sleep "$((attempt * 20))"
 done
-apk="$out/Ascension-Runtime-Test-v0.4.1-arm64.apk"
+apk="$out/Ascension-Runtime-Test-v0.4.2-arm64.apk"
 install -m 0644 "$here/app/build/outputs/apk/debug/app-debug.apk" "$apk"
 "$sdktools/apksigner" verify --verbose "$apk"
 "$sdktools/zipalign" -c -P 16 4 "$apk"

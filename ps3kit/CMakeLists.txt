@@ -642,5 +642,10 @@ if(ANDROID AND PS3RECOMP_RSX_VULKAN AND PS3RECOMP_BUILD_TESTS)
     )
     target_include_directories(diag_presentation PRIVATE libs/video include)
     target_link_libraries(diag_presentation PRIVATE ps3recomp_runtime android m)
+    # The ANativeWindow Activity owns JNI. SDL2 is linked through PS3Kit,
+    # but its archive's JNI_OnLoad must not be discoverable by ART.
+    set(presentation_exports "${CMAKE_CURRENT_SOURCE_DIR}/../diagnostics/native/presentation.exports")
+    target_link_options(diag_presentation PRIVATE "LINKER:--version-script=${presentation_exports}")
+    set_property(TARGET diag_presentation APPEND PROPERTY LINK_DEPENDS "${presentation_exports}")
     set_target_properties(diag_presentation PROPERTIES LINKER_LANGUAGE CXX)
 endif()

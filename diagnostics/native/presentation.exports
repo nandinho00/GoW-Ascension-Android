@@ -1,0 +1,6 @@
+{
+    global:
+        Java_com_nandogaming_ascension_diagnostics_PresentationActivity_*;
+    local:
+        *;
+};
