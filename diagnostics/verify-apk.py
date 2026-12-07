@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Verify the installed-library payload without executing the ARM64 ELFs."""
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+tool, libdir, *archive = sys.argv[1:]
+libraries = sorted(Path(libdir).glob("libdiag_*.so"))
+if len(libraries) != 12:
+    raise SystemExit(f"Expected 12 native libraries, found {len(libraries)}")
+for library in libraries:
+    info = subprocess.check_output([tool, "-h", "-l", "--notes", str(library)], text=True)
+    loads = [line.split() for line in info.splitlines() if line.strip().startswith("LOAD ")]
+    if not re.search(r"Machine:\s+AArch64", info) or "Android" not in info:
+        raise SystemExit(f"Not Android AArch64: {library}")
+    if not loads or any(int(load[-1], 16) < 16384 or
+                        (int(load[1], 16) - int(load[2], 16)) % 16384 for load in loads):
+        raise SystemExit(f"Invalid LOAD alignment: {library}")
+    has_interpreter = "/system/bin/linker64" in info
+    if has_interpreter == (library.name == "libdiag_device.so"):
+        raise SystemExit(f"Unexpected interpreter: {library}")
+if archive:
+    with zipfile.ZipFile(archive[0]) as apk:
+        expected = {f"lib/arm64-v8a/{library.name}" for library in libraries}
+        actual = {name for name in apk.namelist() if name.startswith("lib/")}
+        if expected != actual or "assets/smoke.elf" not in apk.namelist():
+            raise SystemExit("APK does not contain exactly the diagnostic payload")
+        for library in libraries:
+            if apk.read(f"lib/arm64-v8a/{library.name}") != library.read_bytes():
+                raise SystemExit(f"APK modified the installed binary: {library.name}")
+print("Verified 10 tests, runner and JNI device probe: AArch64, 16 KiB LOAD alignment.")

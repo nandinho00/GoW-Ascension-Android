@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Ascension Runtime Test</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101319</item>
+        <item name="android:colorAccent">#92B8FF</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
