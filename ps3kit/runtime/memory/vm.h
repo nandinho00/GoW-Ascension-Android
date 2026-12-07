@@ -99,11 +99,13 @@ static inline uint32_t vm_host_page_size(void)
     return VM_PAGE_SIZE;
 #else
     static uint32_t s_page = 0;
-    if (!s_page) {
+    uint32_t page = __atomic_load_n(&s_page, __ATOMIC_RELAXED);
+    if (!page) {
         long v = sysconf(_SC_PAGESIZE);
-        s_page = (v > 0) ? (uint32_t)v : VM_PAGE_SIZE;
+        page = (v > 0) ? (uint32_t)v : VM_PAGE_SIZE;
+        __atomic_store_n(&s_page, page, __ATOMIC_RELAXED);
     }
-    return s_page;
+    return page;
 #endif
 }
 

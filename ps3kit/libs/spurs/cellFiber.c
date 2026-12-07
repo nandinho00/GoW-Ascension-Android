@@ -1,7 +1,8 @@
 /*
  * ps3recomp - cellFiber HLE implementation
  *
- * Implements PPU fibers using Windows Fibers API or POSIX ucontext.
+ * Implements PPU fibers using Windows Fibers, Android AArch64 switching,
+ * or POSIX ucontext.
  * Each CellFiber maps to a native fiber for true cooperative switching.
  */
 
@@ -22,8 +23,26 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__ANDROID__) && defined(__aarch64__)
+#include <stddef.h>
+
+typedef struct {
+    uint64_t x19_x30[12];
+    uintptr_t sp;
+    uint64_t d8_d15[8];
+    uint64_t fpcr, fpsr;
+} FiberContext;
+_Static_assert(offsetof(FiberContext, sp) == 96 &&
+               offsetof(FiberContext, d8_d15) == 104 &&
+               offsetof(FiberContext, fpcr) == 168 &&
+               sizeof(FiberContext) == 184, "AArch64 fiber context layout");
+
+void ps3_fiber_start(void);
+void ps3_fiber_switch(FiberContext* from, const FiberContext* to);
 #else
 #include <ucontext.h>
+typedef ucontext_t FiberContext;
+#define ps3_fiber_switch(from, to) swapcontext((from), (to))
 
 #if defined(__APPLE__)
 /* getcontext() points uc_mcontext at ucontext_t's own __mcontext_data member
@@ -59,7 +78,7 @@ typedef struct FiberSlot {
 #ifdef _WIN32
     LPVOID     native_fiber;
 #else
-    ucontext_t context;
+    FiberContext context;
     u8*        stack;
 #endif
 } FiberSlot;
@@ -71,7 +90,7 @@ static s32 s_current_fiber = -1; /* index into s_fibers, or -1 for scheduler */
 #ifdef _WIN32
 static LPVOID s_scheduler_fiber = NULL;
 #else
-static ucontext_t s_scheduler_context;
+static FiberContext s_scheduler_context;
 #endif
 
 /* ---------------------------------------------------------------------------
@@ -92,15 +111,31 @@ static void CALLBACK fiber_trampoline(LPVOID param)
     SwitchToFiber(s_scheduler_fiber);
 }
 #else
+static _Noreturn void fiber_finish(void)
+{
+#if defined(__ANDROID__) && defined(__aarch64__)
+    FiberContext discarded;
+    ps3_fiber_switch(&discarded, &s_scheduler_context);
+#else
+    setcontext(&s_scheduler_context);
+#endif
+    abort(); /* A terminated fiber cannot be resumed. */
+}
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+static void fiber_trampoline(u32 idx)
+{
+#else
 static void fiber_trampoline(int idx_lo, int idx_hi)
 {
     u32 idx = ((u32)idx_hi << 16) | (u32)(u16)idx_lo;
+#endif
     FiberSlot* f = &s_fibers[idx];
     f->state = CELL_FIBER_STATE_RUNNING;
     f->entry(f->arg);
     f->state = CELL_FIBER_STATE_TERMINATED;
     s_current_fiber = -1;
-    setcontext(&s_scheduler_context);
+    fiber_finish();
 }
 #endif
 
@@ -125,7 +160,7 @@ s32 cellFiberPpuInitialize(void)
         /* Already a fiber (e.g., re-init) */
         s_scheduler_fiber = GetCurrentFiber();
     }
-#else
+#elif !defined(__ANDROID__) || !defined(__aarch64__)
     getcontext(&s_scheduler_context);
 #endif
 
@@ -221,12 +256,22 @@ s32 cellFiberPpuCreateFiber(CellFiber* fiber, CellFiberEntry entry,
         f->in_use = 0;
         return (s32)CELL_FIBER_ERROR_NOMEM;
     }
+#if defined(__ANDROID__) && defined(__aarch64__)
+    f->context = (FiberContext){0};
+    f->context.sp = (uintptr_t)(f->stack + f->stack_size) & ~(uintptr_t)15;
+    f->context.x19_x30[0] = (uint64_t)idx;
+    f->context.x19_x30[1] = (uintptr_t)fiber_trampoline;
+    f->context.x19_x30[11] = (uintptr_t)ps3_fiber_start;
+    __asm__ volatile("mrs %0, fpcr; mrs %1, fpsr"
+                     : "=r"(f->context.fpcr), "=r"(f->context.fpsr));
+#else
     getcontext(&f->context);
     f->context.uc_stack.ss_sp = f->stack;
     f->context.uc_stack.ss_size = f->stack_size;
     f->context.uc_link = &s_scheduler_context;
     makecontext(&f->context, (void (*)(void))fiber_trampoline, 2,
                 (int)(idx & 0xFFFF), (int)(idx >> 16));
+#endif
 #endif
 
     vm_write32((u32)(uintptr_t)fiber, (u32)idx);
@@ -297,10 +342,10 @@ s32 cellFiberPpuSwitchFiber(CellFiber fiber)
      * the scheduler resumed a fiber's stack instead of main's; and the
      * calling fiber's context was never updated, so switching back to it
      * restarted it from its entry point on the stack it was already using. */
-    ucontext_t* from = (prev >= 0 && prev != (s32)idx)
+    FiberContext* from = (prev >= 0 && prev != (s32)idx)
                        ? &s_fibers[prev].context
                        : &s_scheduler_context;
-    swapcontext(from, &s_fibers[idx].context);
+    ps3_fiber_switch(from, &s_fibers[idx].context);
 #endif
 
     return CELL_OK;
@@ -318,7 +363,7 @@ s32 cellFiberPpuYieldFiber(void)
 #ifdef _WIN32
     SwitchToFiber(s_scheduler_fiber);
 #else
-    swapcontext(&s_fibers[prev].context, &s_scheduler_context);
+    ps3_fiber_switch(&s_fibers[prev].context, &s_scheduler_context);
 #endif
     (void)prev;
 
@@ -336,7 +381,7 @@ s32 cellFiberPpuExitFiber(void)
 #ifdef _WIN32
     SwitchToFiber(s_scheduler_fiber);
 #else
-    setcontext(&s_scheduler_context);
+    fiber_finish();
 #endif
 
     return CELL_OK; /* unreachable */
@@ -392,7 +437,7 @@ s32 cellFiberPpuSleep(void)
 #ifdef _WIN32
     SwitchToFiber(s_scheduler_fiber);
 #else
-    swapcontext(&s_fibers[prev].context, &s_scheduler_context);
+    ps3_fiber_switch(&s_fibers[prev].context, &s_scheduler_context);
 #endif
     (void)prev;
 

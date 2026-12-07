@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../platform/win32_compat.h"
+#include "../../platform/msvc_compat.h"
 
 /* what spu_coherency.c exports, and its reader, as there */
 int g_spu_coh_armed;
@@ -37,8 +39,6 @@ static int ref_span(uint32_t a0, uint32_t a1)
 static unsigned long long rng = 88172645463325252ull;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 16); }
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 static double now_ns(void) { static LARGE_INTEGER f; LARGE_INTEGER c; if (!f.QuadPart) QueryPerformanceFrequency(&f);
                              QueryPerformanceCounter(&c); return (double)c.QuadPart * 1e9 / (double)f.QuadPart; }
 /* A PUT's scan + copy + rescan as before (an out-of-line call per line, twice,

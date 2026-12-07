@@ -251,19 +251,20 @@ static int wait_until_locked(pthread_cond_t* cv, unsigned long long deadline_ns,
     if (deadline_ns && now >= deadline_ns) return ETIMEDOUT;
     if (now >= target) return 0;               /* a timer came due: re-check */
 
-#if defined(__GLIBC__) && defined(__USE_GNU)
+#if defined(__ANDROID__) && __ANDROID_API__ >= 30
+#define PS3_MONOTONIC_COND_WAIT 1
+#elif defined(__GLIBC__) && defined(__USE_GNU)
 #if __GLIBC_PREREQ(2, 30)
+#define PS3_MONOTONIC_COND_WAIT 1
+#endif
+#endif
+#if defined(PS3_MONOTONIC_COND_WAIT)
     const struct timespec mono_target = {
         (time_t)(target / 1000000000ull), (long)(target % 1000000000ull)
     };
     int rc = pthread_cond_clockwait(cv, &s_lock, CLOCK_MONOTONIC, &mono_target);
+#undef PS3_MONOTONIC_COND_WAIT
 #else
-#define PS3_REALTIME_COND_WAIT
-#endif
-#else
-#define PS3_REALTIME_COND_WAIT
-#endif
-#ifdef PS3_REALTIME_COND_WAIT
     /* pthread_cond_timedwait takes an absolute CLOCK_REALTIME time (Darwin has
      * no condattr clock), so convert the monotonic remainder. */
     unsigned long long remain = target - now;
@@ -273,7 +274,6 @@ static int wait_until_locked(pthread_cond_t* cv, unsigned long long deadline_ns,
     ts.tv_nsec += (long)(remain % 1000000000ull);
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     int rc = pthread_cond_timedwait(cv, &s_lock, &ts);
-#undef PS3_REALTIME_COND_WAIT
 #endif
     /* Only the caller's own deadline is a timeout. Waking at a timer's due
      * time, or early through REALTIME/MONOTONIC jitter, means "look again". */
@@ -491,16 +491,23 @@ static void apply_priority(pthread_t pt, DWORD tid, int level, int is_self)
 #endif
 }
 
-static void apply_affinity(pthread_t pt, DWORD_PTR mask)
+static int apply_affinity(pthread_t pt, DWORD tid, DWORD_PTR mask)
 {
 #if defined(__linux__)
     cpu_set_t set; CPU_ZERO(&set);
     for (unsigned i = 0; i < 8 * sizeof mask && i < CPU_SETSIZE; i++)
         if (mask & ((DWORD_PTR)1 << i)) CPU_SET(i, &set);
-    pthread_setaffinity_np(pt, sizeof set, &set);
+#if defined(__ANDROID__)
+    (void)pt;
+    return sched_setaffinity((pid_t)tid, sizeof set, &set);
+#else
+    (void)tid;
+    return pthread_setaffinity_np(pt, sizeof set, &set);
+#endif
 #else
     /* Apple Silicon has no thread affinity; QoS (above) is the lever there. */
-    (void)pt; (void)mask;
+    (void)pt; (void)tid; (void)mask;
+    return -1;
 #endif
 }
 
@@ -536,12 +543,17 @@ static void* thread_trampoline(void* p)
     thread_publish_self_locked(t);
     while (t->suspend_count > 0)                 /* CREATE_SUSPENDED gate */
         pthread_cond_wait(&t->cv, &s_lock);
-    t->started = 1;
     int prio = t->priority; DWORD_PTR aff = t->affinity;
+#ifdef __ANDROID__
+    if (aff && apply_affinity(pthread_self(), t->tid, aff) != 0) t->affinity = 0;
+#endif
+    t->started = 1;
     pthread_mutex_unlock(&s_lock);
 
     if (prio != THREAD_PRIORITY_NORMAL) apply_priority(pthread_self(), t->tid, prio, 1);
-    if (aff) apply_affinity(pthread_self(), aff);
+#ifndef __ANDROID__
+    if (aff) apply_affinity(pthread_self(), t->tid, aff);
+#endif
 
     DWORD rc = t->fn ? t->fn(t->arg) : (DWORD)t->fn_crt(t->arg);
     t_current_thread = NULL;
@@ -1013,6 +1025,29 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask)
 {
     pthread_t pt; DWORD tid; int self; ps3_obj* t;
     if (!resolve_thread(h, &pt, &tid, &self, &t) || !mask) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+#if defined(__ANDROID__)
+    /* Bionic exposes Linux TID affinity through sched_setaffinity. Serialize
+     * against startup and exit while resolving the TID and previous mask. */
+    pthread_mutex_lock(&s_lock);
+    if (t) tid = t->tid;
+    int pending = t && !t->started && !self;
+    cpu_set_t set;
+    DWORD_PTR prev = 0;
+    if ((!t || !t->done) && (tid || pending) &&
+        sched_getaffinity((pid_t)tid, sizeof set, &set) == 0) {
+        for (unsigned i = 0; i < 8 * sizeof prev && i < CPU_SETSIZE; i++)
+            if (CPU_ISSET(i, &set)) prev |= (DWORD_PTR)1 << i;
+        if (pending && t->affinity) prev = t->affinity;
+    }
+    if (prev && (pending || apply_affinity(pt, tid, mask) == 0)) {
+        if (t) t->affinity = mask;
+    } else {
+        prev = 0;
+        SetLastError(ERROR_INVALID_PARAMETER);
+    }
+    pthread_mutex_unlock(&s_lock);
+    return prev;
+#else
     DWORD_PTR prev = t && t->affinity ? t->affinity : (DWORD_PTR)1;
     int started = 1;
     if (t) {
@@ -1021,8 +1056,9 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask)
         started = t->started;
         pthread_mutex_unlock(&s_lock);
     }
-    if (started) apply_affinity(pt, mask);
+    if (started) apply_affinity(pt, tid, mask);
     return prev;
+#endif
 }
 
 DWORD SetThreadIdealProcessor(HANDLE h, DWORD ideal)

@@ -16,7 +16,9 @@
  *   WaitOnAddress, 100 ms safety).
  * - [zp] line every 5 s: passes and admissions per kind, the timer-only ("safety") admissions of KICKED work
  *   (= kicks no hook reported), wakes, lost wakes (must be 0). */
+#ifdef _WIN32
 #pragma comment(lib, "Synchronization.lib")
+#endif
 typedef struct {
     volatile LONG word;      /* bumped: my lane filled, promoted to leader, a kick for the leader, stop */
     volatile LONG in_wait;   /* the leader inside its event wait (kick -> SetEvent) */

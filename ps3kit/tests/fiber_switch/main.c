@@ -21,6 +21,9 @@
 #include "cellFiber.h"
 #include <stdint.h>
 #include <stdio.h>
+#if defined(__ANDROID__) && defined(__aarch64__)
+#include <fenv.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -193,6 +196,42 @@ static int case_fiber_to_fiber(void)
     return ok ? 0 : 1;
 }
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+static int fp_resumed;
+
+static void fp_entry(u64 arg)
+{
+    (void)arg;
+    uintptr_t sp;
+    __asm__ volatile("mov %0, sp" : "=r"(sp));
+    if (sp & 15u) FAILF("misaligned fiber stack");
+    if (fegetround() != FE_UPWARD) FAILF("fiber did not inherit the creator FPCR");
+    if (fesetround(FE_DOWNWARD)) FAILF("could not set fiber rounding mode");
+    if (cellFiberPpuYieldFiber() != CELL_OK) FAILF("FP fiber could not yield");
+    if (fegetround() != FE_DOWNWARD) FAILF("fiber lost its rounding mode");
+    fp_resumed = 1;
+}
+
+static void case_fiber_fp_environment(void)
+{
+    const int original = fegetround();
+    const uint32_t dst = guest_alloc(4);
+    if (fesetround(FE_UPWARD) ||
+        cellFiberPpuCreateFiber((CellFiber*)(uintptr_t)dst, fp_entry, 0, NULL) != CELL_OK) {
+        FAILF("could not create FP fiber");
+    } else {
+        CellFiber id = read_be32(dst);
+        if (fesetround(FE_TOWARDZERO) ||
+            cellFiberPpuSwitchFiber(id) != CELL_OK ||
+            fegetround() != FE_TOWARDZERO ||
+            cellFiberPpuSwitchFiber(id) != CELL_OK ||
+            fegetround() != FE_TOWARDZERO || !fp_resumed)
+            FAILF("fiber did not preserve scheduler rounding through yield and return");
+    }
+    if (fesetround(original)) FAILF("could not restore original rounding mode");
+}
+#endif
+
 /* ---------------------------------------------------------------------------
  * main
  * -----------------------------------------------------------------------*/
@@ -230,6 +269,9 @@ int main(void)
 
     int rc1 = case_scheduler_roundtrip();
     int rc2 = case_fiber_to_fiber();
+#if defined(__ANDROID__) && defined(__aarch64__)
+    case_fiber_fp_environment();
+#endif
 
     rc = cellFiberPpuFinalize();
     if (rc != CELL_OK) FAILF("Finalize: 0x%08X", (unsigned)rc);

@@ -454,6 +454,18 @@ static void test_init_once(void)
 }
 
 /* ---- waitable timers ----------------------------------------------------- */
+struct timer_wait {
+    HANDLE ready;
+    HANDLE timer;
+};
+
+static DWORD WINAPI wait_for_rearmed_timer(void* opaque)
+{
+    const struct timer_wait* args = opaque;
+    if (!SetEvent(args->ready)) return WAIT_FAILED;
+    return WaitForSingleObject(args->timer, 2500);
+}
+
 static void test_timers(void)
 {
     HANDLE t = ps3_create_high_res_timer();
@@ -491,6 +503,23 @@ static void test_timers(void)
     CHECK(CancelWaitableTimer(manual));
     CHECK(WaitForSingleObject(manual, 0) == WAIT_TIMEOUT);
     CloseHandle(manual);
+
+    /* A waiter must use the new short deadline rather than the cancelled one. */
+    CHECK(SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE));
+    struct timer_wait args = { e, t };
+    HANDLE waiter = CreateThread(NULL, 0, wait_for_rearmed_timer, &args, 0, NULL);
+    CHECK(waiter != NULL);
+    if (waiter) {
+        CHECK(WaitForSingleObject(e, 2500) == WAIT_OBJECT_0);
+        CHECK(CancelWaitableTimer(t));
+        CHECK(WaitForSingleObject(t, 0) == WAIT_TIMEOUT);
+        due.QuadPart = -30 * 10000LL;
+        CHECK(SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE));
+        CHECK(WaitForSingleObject(waiter, INFINITE) == WAIT_OBJECT_0);
+        DWORD result;
+        CHECK(GetExitCodeThread(waiter, &result) && result == WAIT_OBJECT_0);
+        CloseHandle(waiter);
+    }
     CloseHandle(e); CloseHandle(t);
 }
 

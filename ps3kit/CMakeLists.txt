@@ -108,6 +108,11 @@ add_library(ps3recomp_runtime STATIC
     ${RUNTIME_SOURCES}
 )
 
+if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
+    enable_language(ASM)
+    target_sources(ps3recomp_runtime PRIVATE libs/spurs/fiber_aarch64.S)
+endif()
+
 target_include_directories(ps3recomp_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
@@ -398,6 +403,9 @@ endif()
 # ---------------------------------------------------------------------------
 if(PS3RECOMP_BUILD_TESTS)
     include(CTest)
+    if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
+        add_subdirectory(tests/android)
+    endif()
     # sync_stress is written directly against the Win32 threading API
     # (WaitForMultipleObjects, joinable HANDLEs, Interlocked*, CRITICAL_SECTION).
     # Off Windows all of that comes from runtime/platform/win32_compat.h, so

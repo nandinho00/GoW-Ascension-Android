@@ -31,6 +31,11 @@ add_executable(fiber_switch
     "${PS3RECOMP_TREE_ROOT}/runtime/spu/spu_coherency.c"
 )
 
+if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
+    enable_language(ASM)
+    target_sources(fiber_switch PRIVATE "${PS3RECOMP_TREE_ROOT}/libs/spurs/fiber_aarch64.S")
+endif()
+
 target_include_directories(fiber_switch PRIVATE
     "${PS3RECOMP_TREE_ROOT}/libs/spurs"
     "${PS3RECOMP_TREE_ROOT}/include"
