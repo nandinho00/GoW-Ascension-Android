@@ -1,19 +1,36 @@
-# God of War: Ascension PC port: source code
+# GoW-Ascension-Android
+
+GoW-Ascension-Android is an experimental native Android ARM64 port of *God of War: Ascension*, based on BilalReloaded's [GoW-Ascension-Recomp](https://github.com/bc160201983/GoW-Ascension-Recomp) Windows port.
+
+**Status: under development.** The project is at the technical audit and planning stage. Android device compatibility, gameplay, and performance are unverified.
+
+## Android development goals
+
+- **Static recompilation.** Translate the game's PS3 PowerPC PPU and Cell SPU code to C/C++ ahead of time, then compile it for `arm64-v8a` with the Android NDK. The goal is native execution on Bionic, with the port's runtime providing the PS3 system interfaces the game uses.
+- **Native Vulkan.** Adapt the existing RSX-to-Vulkan backend for Android surfaces and mobile GPUs while preserving the game's rendering behavior.
+- **Snapdragon and Adreno first.** The initial validation target is the POCO F5 with Snapdragon 7+ Gen 2 and Adreno 725 on Android 15 and 16.
+- **Driver support.** Validate Qualcomm's proprietary Vulkan driver first. Evaluate Mesa Turnip as an optional driver once Android loader integration and device testing are in place.
+
+Android development takes place on `android-arm64`. See the [technical audit](docs/ANDROID_PORT_AUDIT.md), [roadmap](docs/ANDROID_PORT_ROADMAP.md), and [Vulkan backend plan](docs/VULKAN_BACKEND_PLAN.md). These documents are in Brazilian Portuguese.
+
+## Upstream Windows port
+
+The sections below preserve the original project's Windows release notes, PC benchmarks, and build instructions. They describe the upstream Windows port.
 
 <p align="left">
   <a href="https://www.youtube.com/@BilalReloaded"><img alt="YouTube: BilalReloaded" src="https://img.shields.io/badge/YouTube-BilalReloaded-FF0000?style=for-the-badge&logo=youtube&logoColor=white"></a>
   <a href="https://www.patreon.com/cw/bilalreloaded"><img alt="Support on Patreon" src="https://img.shields.io/badge/Patreon-Support-F96854?style=for-the-badge&logo=patreon&logoColor=white"></a>
 </p>
 
-> **A message from the author**
+> **A message from the original Windows port author**
 >
 > Don't expect many updates from me from now on. I won't be able to continue the project because of my finances. The project is open source, so you're welcome to build on it. Thank you for all the support.
 >
 > BilalReloaded
 
-This is the source code of the PC port of the PS3 game **God of War: Ascension** (BCES01741, Europe, version 1.00).
+The upstream project provides the source code of the PC port of the PS3 game **God of War: Ascension** (BCES01741, Europe, version 1.00).
 
-It is a **static recompilation**, not an emulator. Tools in this repository translate the game's PowerPC (PPU) and SPU machine code into C and C++ ahead of time. That code is then compiled into a normal Windows program. A runtime supplies the PS3 system libraries, and a Direct3D 12 renderer draws the RSX graphics work.
+The Windows port uses **static recompilation**. Tools in this repository translate the game's PowerPC (PPU) and SPU machine code into C and C++ ahead of time. That code is then compiled into a normal Windows program. A runtime supplies the PS3 system libraries, and a Direct3D 12 renderer draws the RSX graphics work.
 
 > [!IMPORTANT]
 > **No game code or game data is in this repository.** Nothing here was taken from the game: no translated code, no executables, no assets, no textures, no audio, no shader caches. You need **your own legally dumped copy** of the game (the European disc BCES01741, version 1.00) and you translate it yourself on your own PC with the steps below. The translated code you make is made from the game, so do not share it.
@@ -23,13 +40,13 @@ It is a **static recompilation**, not an emulator. Tools in this repository tran
 **Single player and community online multiplayer.** The game's multiplayer works through **community servers** that
 anyone can run (no Sony servers): see [Online multiplayer](#online-multiplayer). No server address is built in.
 
-## Download (ready to play)
+## Upstream Windows download
 
-The [Releases](../../releases/latest) page has **GodOfWarAscension-0.2.1-windows.zip**: extract it anywhere and run the launcher. You still need your own copy of the game. Already playing an older version? Extract it **over your old folder**, or into a new folder and start the launcher once: your saves are copied over.
+The [upstream Releases](https://github.com/bc160201983/GoW-Ascension-Recomp/releases/latest) page has **GodOfWarAscension-0.2.1-windows.zip**: extract it anywhere and run the launcher. You still need your own copy of the game. Already playing an older version? Extract it **over your old folder**, or into a new folder and start the launcher once: your saves are copied over.
 
 The ready-made build includes the hand-written native SPU code, so it is faster in heavy fights than a build made from this source alone.
 
-## What has been fixed so far
+## Upstream Windows changes
 
 Highlights from 0.1.0 (2026-10-30) to 0.2.1. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -64,7 +81,7 @@ Highlights from 0.1.0 (2026-10-30) to 0.2.1. The full list is in [CHANGELOG.md](
 - Online: private matches with Ready / Start (3 to 8 players), text chat, multiplayer tutorial skipped (0.2.1).
 - US disc support, game folder or .iso picked directly (no RPCS3 decrypting), FAT32 split files joined, cheats and patches with tick boxes, PT-BR translation mod, 1.04 sound mix, skip intro and story movies.
 
-## Performance
+## Upstream Windows performance
 
 All numbers are measured (each one says on which PC and how). The game is CPU-heavy: in big fights the PS3's SPU work and the game's main thread, not the graphics card, set the frame rate.
 
@@ -99,7 +116,7 @@ The 4- and 6-core rows are this PC limited to fewer cores, which is faster than 
 | Laptop, 4P+4E Intel + RTX 4050 Laptop | 0.1.28 | 30 fps (locked by the "Low" preset's 30 fps cap) |
 | 4-core / 8-thread CPU + RX 580 | 0.1.22 | 15-30 fps, 30 fps cap |
 
-## Known issues
+## Known issues (upstream Windows)
 
 - **Videos can show black (sound plays) when "Skip cutscenes" is off.** Keep Skip cutscenes on.
 - **Kratos keeps dying in a cutscene near the end of the game.** Turn on Skip cutscenes for that part.
@@ -260,6 +277,7 @@ If you want the launcher to decrypt `EBOOT.BIN` by itself, put a scetool-format 
 
 ## Credits
 
+- BilalReloaded and contributors developed the original Windows port. [GoW-Ascension-Recomp upstream](https://github.com/bc160201983/GoW-Ascension-Recomp)
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) by sp00nznet and contributors: the recompiler, the runtime and the system libraries this port is built on (MIT). See `ps3kit/CONTRIBUTORS.md`.
 - `ascension/tools/decrypt_self.py` comes from the [Twisted Metal](https://github.com/sp00nznet/twistedmetal) port (MIT).
 - `ascension/launcher/app/unself.py` is a port of part of [RPCS3](https://github.com/RPCS3/rpcs3)'s `Crypto/unself.cpp` (GPL-2.0).
