@@ -1,0 +1,33 @@
+name: PS3Kit Android ARM64
+
+on:
+  push:
+    branches: [android-arm64]
+  pull_request:
+    branches: [android-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        pages: [4, 16]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build synthetic fixtures and inspect target ELFs
+        run: ps3kit/scripts/android/build.sh "$RUNNER_TEMP/ps3kit" "${{ matrix.pages }}"
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          JOBS: "3"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ps3kit-android-arm64-api35-page${{ matrix.pages }}
+          path: |
+            ${{ runner.temp }}/ps3kit/arm64-api35-page${{ matrix.pages }}/artifacts/
+            !${{ runner.temp }}/ps3kit/arm64-api35-page${{ matrix.pages }}/artifacts/libps3recomp_runtime.a
+          if-no-files-found: error
