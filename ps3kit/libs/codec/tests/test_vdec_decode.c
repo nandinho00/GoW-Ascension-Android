@@ -27,6 +27,7 @@
 #include "../vdec_ffmpeg.c"
 #include "../ffmpeg_runtime.c"
 
+#include "../../../runtime/platform/win32_compat.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -42,6 +43,19 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+void spu_lockline_lock_range(uint32_t ea, uint32_t size) { (void)ea; (void)size; }
+void spu_lockline_unlock_range(uint32_t ea, uint32_t size) { (void)ea; (void)size; }
+
+unsigned long long ps3_ms_now(void) { return GetTickCount64(); }
+unsigned long long ps3_qpc_us(void)
+{
+    LARGE_INTEGER count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    return (unsigned long long)(count.QuadPart / frequency.QuadPart) * 1000000ull +
+           (unsigned long long)(count.QuadPart % frequency.QuadPart) * 1000000ull /
+           (unsigned long long)frequency.QuadPart;
+}
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 

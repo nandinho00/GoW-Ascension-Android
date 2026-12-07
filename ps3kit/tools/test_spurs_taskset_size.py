@@ -21,6 +21,10 @@ void ppu_resv_break_store(uint64_t ea) {(void)ea;}
 int spu_coh_is_reserved(uint32_t ea) {(void)ea; return 0;}
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+void spu_lockline_lock_range(uint32_t ea, uint32_t size) {(void)ea;(void)size;}
+void spu_lockline_unlock_range(uint32_t ea, uint32_t size) {(void)ea;(void)size;}
+static uint32_t tracked_taskset_ea;
+void spu_taskset_track(uint32_t ea) {tracked_taskset_ea=ea;}
 void spu_coh_notify_write(uint32_t ea) {(void)ea;}
 void ps3_ww_report_inline(uint32_t ea,uint64_t value,int width) {(void)ea;(void)value;(void)width;}
 static _Alignas(128) uint8_t memory[0x10000];
@@ -45,6 +49,11 @@ int main(void) {
     expect(cellSpursTasksetAttributeSetTasksetSize(attr,0x2900)==0,"size request");
     expect(cellSpursCreateTasksetWithAttribute(spurs,ts,attr)==0,"extended creation");
     expect(vm_read32(0x4000+CSTS_SIZE_FIELD)==0x2900,"requested size retained in guest header");
+    expect(tracked_taskset_ea==0x4000,"created taskset registered with scheduler");
+    expect(vm_read32(0x4000+CSTS_EVENT_FLAG_ID1)!=0 &&
+           vm_read32(0x4000+CSTS_EVENT_FLAG_ID2)!=0 &&
+           vm_read32(0x4000+CSTS_EVENT_FLAG_ID1)!=vm_read32(0x4000+CSTS_EVENT_FLAG_ID2),
+           "extended taskset has two distinct event flags");
     clean(0x2900);
     expect((uint32_t)cellSpursTasksetAttributeSetTasksetSize(NULL,0)==0x80410911u,"null precedence");
     expect((uint32_t)cellSpursTasksetAttributeSetTasksetSize(PTR(CellSpursTasksetAttribute,0x2001),0)==0x80410910u,"alignment precedence");
@@ -78,5 +87,7 @@ with tempfile.TemporaryDirectory(prefix='spurs-taskset-size-') as name:
     subprocess.run([os.environ.get('CC','cc'),'-std=gnu17','-O1','-UNDEBUG',
         '-ffunction-sections','-fdata-sections','-I'+str(ROOT),'-I'+str(ROOT/'include'),
         '-I'+str(ROOT/'runtime/spu'),str(fixture),str(ROOT/'libs/spurs/spurs_taskset.c'),
+        str(ROOT/'runtime/syscalls/sys_event.c'),
+        str(ROOT/'runtime/platform/win32_compat.c'),
         *linker,'-pthread','-lm','-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True,timeout=10,cwd=tmp)

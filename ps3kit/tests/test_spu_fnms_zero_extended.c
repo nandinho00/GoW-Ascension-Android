@@ -8,6 +8,24 @@ void spu_wrch(spu_context*c,uint32_t ch,u128 v){(void)v;fprintf(stderr,"UNEXPECT
 uint32_t spu_rchcnt(spu_context*c,uint32_t ch){(void)c;(void)ch;abort();}
 int g_spu_ls_watch_n,g_spu_ls_probe,g_wws_read_probe,g_wws_code_probe,g_spu_smc_watch;
 spu_lifted_fn spu_lifted_lookup(const spu_context*c,uint32_t a){(void)c;(void)a;return NULL;}
+/* This fixture registers no lifted entries for interpreter fallback. */
+int spu_lifted_probe(spu_context* ctx, uint32_t lsa)
+{
+    return spu_lifted_lookup(ctx, lsa) != NULL;
+}
+spu_lifted_fn spu_lookup(uint32_t lsa, int image_id)
+{
+    (void)lsa;
+    (void)image_id;
+    return NULL;
+}
+uint32_t spu_fn_next_entry(int image_id, uint32_t lsa)
+{
+    (void)image_id;
+    (void)lsa;
+    return SPU_LS_SIZE;
+}
+SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
 void spu_spurs_taskset_syscall(spu_context*c){(void)c;abort();}
 void spu_ls_watch_slow(uint32_t l,int w,const uint8_t*p,uint32_t pc,uint32_t lr){(void)l;(void)w;(void)p;(void)pc;(void)lr;abort();}
 DWORD GetFileAttributesA(const char*p){(void)p;abort();}

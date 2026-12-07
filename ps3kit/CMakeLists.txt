@@ -426,9 +426,23 @@ if(PS3RECOMP_BUILD_TESTS)
         add_test(NAME spurs_taskset_size
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_spurs_taskset_size.py")
-        add_test(NAME spu_sdcrz
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_spu_sdcrz.py")
+        if(UNIX)
+            add_executable(test_spu_sdcrz
+                runtime/spu/tests/test_spu_sdcrz.c
+                runtime/host/host_stubs.c)
+            target_include_directories(test_spu_sdcrz PRIVATE include runtime/spu)
+            target_compile_options(test_spu_sdcrz PRIVATE -UNDEBUG)
+            target_link_libraries(test_spu_sdcrz PRIVATE ps3recomp_runtime m)
+            set_target_properties(test_spu_sdcrz PROPERTIES LINKER_LANGUAGE CXX)
+            add_test(NAME spu_sdcrz
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_spu_sdcrz.py"
+                    "$<TARGET_FILE:test_spu_sdcrz>")
+        elseif(WIN32)
+            add_test(NAME spu_sdcrz
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_spu_sdcrz.py")
+        endif()
     endif()
     if(NOT WIN32)
         find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
