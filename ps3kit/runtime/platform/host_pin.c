@@ -2118,8 +2118,19 @@ int host_cpu_hybrid(void) { return s_hy_on; }
 
 #else  /* !_WIN32: the POSIX hosts keep their scheduler's placement */
 #include "host_pin.h"
+#include "win32_compat.h"
+static DWORD s_ppu_main_tid;
 void host_qos_init(void) {}
-void host_pin_thread(enum host_role role, int index) { (void)role; (void)index; }
+void host_pin_thread(enum host_role role, int index)
+{
+    (void)index;
+    if (role == HOST_ROLE_PPU_MAIN)
+        __atomic_store_n(&s_ppu_main_tid, GetCurrentThreadId(), __ATOMIC_RELAXED);
+}
+DWORD host_ppu_main_thread_id(void)
+{
+    return __atomic_load_n(&s_ppu_main_tid, __ATOMIC_RELAXED);
+}
 int  host_pin_self_exclusive(void) { return 0; }
 int  host_small_cpu(void) { return 0; }
 int  host_kernel_spin_auto(void) { return !host_small_cpu(); }

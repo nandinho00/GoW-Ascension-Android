@@ -12,7 +12,8 @@
         /* nexec: CPU cycles per wid -- only while nexec is installed (merge: the default build pays no syscall per run)
          * and its stats line wants them (six: spurs_nx_cycles_on) */
         const int nx_cyc = g_spurs_wkl_added_hook != NULL && spurs_nx_cycles_on();
-        ULONG64 nx_cy0 = 0; if (nx_cyc) QueryThreadCycleTime(GetCurrentThread(), &nx_cy0);
+        ULONG64 nx_cy0;
+        const BOOL nx_sampled = nx_cyc && spurs_read_thread_cpu(&nx_cy0);
         int nx_inl = -1; unsigned nx_inl_polls = 0;   /* NEXEC_INLINE */
         /* nspu (2026-11-08): also RenJobSet / RenderJobs (wids 9-13), NRENDER_INLINE */
         if (g_spurs_inline_hook && ((slot->wid >= 15 && slot->wid <= 17) || (slot->wid >= 9 && slot->wid <= 13)))
@@ -42,8 +43,7 @@
             if (nx_inl == 0 && g_spurs_inline_pm_done) g_spurs_inline_pm_done();
         }
         if (boost_old != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), boost_old);
-        if (nx_cyc) { ULONG64 nx_cy1 = 0; QueryThreadCycleTime(GetCurrentThread(), &nx_cy1);
-          __atomic_add_fetch(&g_spurs_wid_cycles[slot->wid & 31u], (long long)(nx_cy1 - nx_cy0), __ATOMIC_RELAXED); }
+        if (nx_sampled) spurs_record_thread_cpu(slot->wid, nx_cy0);
         { extern void cellGcm_park_kick_flush(void); cellGcm_park_kick_flush(); }   /* GCM_PARK_KICK=2, GCM_PARK_HOLD_US */
         const unsigned long long wt1 = ps3_qpc_us();
         __atomic_add_fetch(&g_perf_spu_busy_us, (long long)(wt1 - wt0), __ATOMIC_RELAXED);

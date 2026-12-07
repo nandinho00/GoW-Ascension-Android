@@ -203,7 +203,7 @@ static int obj_signaled_locked(const ps3_obj* o, unsigned long long now)
     case OBJ_EVENT:     return o->signaled;
     case OBJ_SEMAPHORE: return o->count > 0;
     case OBJ_THREAD:    return o->done;
-    case OBJ_TIMER:     return o->timer_set && now >= o->due_ns;
+    case OBJ_TIMER:     return o->signaled || (o->timer_set && now >= o->due_ns);
     }
     return 0;
 }
@@ -216,11 +216,14 @@ static void obj_consume_locked(ps3_obj* o, unsigned long long now)
     case OBJ_SEMAPHORE: o->count--; break;
     case OBJ_THREAD:    break;
     case OBJ_TIMER:
-        if (o->period_ns) {
-            /* Periodic: advance past now so a late waiter does not see a
-             * burst of stale periods, but keep the phase. */
-            do o->due_ns += o->period_ns; while (o->due_ns <= now);
-        } else if (!o->manual) {
+        if (o->manual) {
+            o->signaled = 1;
+            o->timer_set = 0; /* stays signaled until explicitly re-armed */
+        } else if (o->timer_set && o->period_ns) {
+            /* Skip missed periods in constant time while keeping the phase. */
+            o->due_ns = now + o->period_ns - (now - o->due_ns) % o->period_ns;
+        } else {
+            o->signaled = 0;
             o->timer_set = 0;
         }
         break;
@@ -248,6 +251,19 @@ static int wait_until_locked(pthread_cond_t* cv, unsigned long long deadline_ns,
     if (deadline_ns && now >= deadline_ns) return ETIMEDOUT;
     if (now >= target) return 0;               /* a timer came due: re-check */
 
+#if defined(__GLIBC__) && defined(__USE_GNU)
+#if __GLIBC_PREREQ(2, 30)
+    const struct timespec mono_target = {
+        (time_t)(target / 1000000000ull), (long)(target % 1000000000ull)
+    };
+    int rc = pthread_cond_clockwait(cv, &s_lock, CLOCK_MONOTONIC, &mono_target);
+#else
+#define PS3_REALTIME_COND_WAIT
+#endif
+#else
+#define PS3_REALTIME_COND_WAIT
+#endif
+#ifdef PS3_REALTIME_COND_WAIT
     /* pthread_cond_timedwait takes an absolute CLOCK_REALTIME time (Darwin has
      * no condattr clock), so convert the monotonic remainder. */
     unsigned long long remain = target - now;
@@ -257,6 +273,8 @@ static int wait_until_locked(pthread_cond_t* cv, unsigned long long deadline_ns,
     ts.tv_nsec += (long)(remain % 1000000000ull);
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     int rc = pthread_cond_timedwait(cv, &s_lock, &ts);
+#undef PS3_REALTIME_COND_WAIT
+#endif
     /* Only the caller's own deadline is a timeout. Waking at a timer's due
      * time, or early through REALTIME/MONOTONIC jitter, means "look again". */
     if (rc == ETIMEDOUT && (!deadline_ns || mono_ns() < deadline_ns)) rc = 0;
@@ -349,6 +367,25 @@ BOOL ReleaseSemaphore(HANDLE h, LONG count, LONG* previous)
     return TRUE;
 }
 
+BOOL ps3_thread_cpu_ns(ULONG64* sample)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return FALSE;
+    *sample = (ULONG64)ts.tv_sec * 1000000000ull + (ULONG64)ts.tv_nsec;
+    return TRUE;
+}
+
+int ps3_available_cpu_count(void)
+{
+#if defined(__linux__)
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
+        return CPU_COUNT(&mask);
+#endif
+    long count = sysconf(_SC_NPROCESSORS_ONLN);
+    return count > 0 ? (int)count : 1;
+}
+
 /* --- waitable timers ------------------------------------------------------- */
 HANDLE CreateWaitableTimerA(void* sa, BOOL manual_reset, LPCSTR name)
 {
@@ -381,6 +418,7 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER* due, LONG period_ms,
     pthread_mutex_lock(&s_lock);
     o->due_ns    = due_ns;
     o->period_ns = period_ms > 0 ? (unsigned long long)period_ms * 1000000ull : 0ull;
+    o->signaled = 0;
     o->timer_set = 1;
     obj_changed_locked(o);       /* waiters re-arm their deadline against the new due time */
     pthread_mutex_unlock(&s_lock);
@@ -391,7 +429,9 @@ BOOL CancelWaitableTimer(HANDLE h)
     ps3_obj* o = obj_of(h);
     if (!o || o->kind != OBJ_TIMER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     pthread_mutex_lock(&s_lock);
+    o->signaled = obj_signaled_locked(o, mono_ns());
     o->timer_set = 0;
+    obj_changed_locked(o);
     pthread_mutex_unlock(&s_lock);
     return TRUE;
 }

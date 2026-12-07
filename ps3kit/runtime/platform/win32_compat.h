@@ -779,6 +779,10 @@ HANDLE CreateSemaphoreExA(void* sa, LONG initial, LONG maximum, LPCSTR name, DWO
 #define CreateSemaphore CreateSemaphoreA
 BOOL   ReleaseSemaphore(HANDLE h, LONG count, LONG* previous);
 
+/* Host diagnostics and sizing. CPU time is in nanoseconds, not cycles. */
+BOOL ps3_thread_cpu_ns(ULONG64* sample);
+int ps3_available_cpu_count(void);
+
 HANDLE CreateWaitableTimerA(void* sa, BOOL manual_reset, LPCSTR name);
 HANDLE CreateWaitableTimerW(void* sa, BOOL manual_reset, LPCWSTR name);
 #define CreateWaitableTimer CreateWaitableTimerA
@@ -1245,4 +1249,17 @@ static inline BOOL SetProcessInformation(HANDLE process, PROCESS_INFORMATION_CLA
 #endif
 
 #endif /* !_WIN32 */
+
+static inline HANDLE ps3_create_high_res_timer(void)
+{
+#ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    return CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+#else
+    return CreateWaitableTimerW(NULL, FALSE, NULL);
+#endif
+}
+
 #endif /* PS3RECOMP_WIN32_COMPAT_H */

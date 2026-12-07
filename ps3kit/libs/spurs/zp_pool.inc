@@ -47,20 +47,31 @@ static int s_zp_prio = 99, s_zp_prio_b = 99, s_zp_ab;
 static unsigned s_zp_spin_b = 30;
 static volatile int g_zp_side;            /* 1 = side B now */
 static volatile LONG g_zp_side_gen;       /* bumped at every side change: threads re-apply their priority */
+#ifdef _WIN32
 static unsigned long long zp_ms_since_creation(void)
 {
     FILETIME cr, ex, ke, us, now;
-    GetProcessTimes(GetCurrentProcess(), &cr, &ex, &ke, &us); GetSystemTimeAsFileTime(&now);
+    if (!GetProcessTimes(GetCurrentProcess(), &cr, &ex, &ke, &us)) return GetTickCount64();
+    GetSystemTimeAsFileTime(&now);
     const unsigned long long c = ((unsigned long long)cr.dwHighDateTime << 32) | cr.dwLowDateTime;
     const unsigned long long n = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
     return n > c ? (n - c) / 10000ull : 0;
 }
+#endif
+
 static DWORD WINAPI zp_ab_thread(LPVOID arg)
 {
     (void)arg;
+#ifndef _WIN32
+    const unsigned long long started_ms = GetTickCount64();
+#endif
     long last = -1;
     for (;;) {
+#ifdef _WIN32
         const unsigned long long t = zp_ms_since_creation();
+#else
+        const unsigned long long t = GetTickCount64() - started_ms;
+#endif
         const long win = (long)(t / 15000ull);
         if (win != last) {
             last = win;
@@ -68,7 +79,12 @@ static DWORD WINAPI zp_ab_thread(LPVOID arg)
             _InterlockedIncrement(&g_zp_side_gen);
             fprintf(stderr, "[zp-ab] window %ld %s (t %.1f s)\n", win, (win & 1) ? "ON" : "OFF", (double)t / 1000.0);
         }
-        const unsigned long long next = (unsigned long long)(win + 1) * 15000ull, now = zp_ms_since_creation();
+        const unsigned long long next = (unsigned long long)(win + 1) * 15000ull;
+#ifdef _WIN32
+        const unsigned long long now = zp_ms_since_creation();
+#else
+        const unsigned long long now = GetTickCount64() - started_ms;
+#endif
         Sleep(next > now ? (DWORD)(next - now) + 1 : 1);
     }
     return 0;
@@ -400,18 +416,19 @@ static s32 zp_start(struct SpursInst* si)
     for (u32 k = 0; k < CELL_SPURS_MAX_SPU; k++) z->claimed[k] = -1;
     /* threads: ZP_THREADS, else the zp-4 rule from the tuning runs (pool NOTES 6.C): <= 4 logical processors 3,
        5-7 4, 8-11 5, >= 12 6 (one lane per thread); capped at the lanes below */
+#ifdef _WIN32
     int lps = 0;
     { DWORD_PTR pm = 0, sm = 0; if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) for (; pm; pm &= pm - 1) lps++; }
+#else
+    int lps = ps3_available_cpu_count();
+#endif
     int n = lps <= 4 ? 3 : lps <= 7 ? 4 : lps <= 11 ? 5 : 6;
     { const char* e = getenv("ZP_THREADS"); if (e && atoi(e) > 0) n = atoi(e); }
     if (n > (int)si->nspus) n = (int)si->nspus;
     z->nthr = (u32)n;
     z->mux = z->nthr < si->nspus;
     z->ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-    z->timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    z->timer = ps3_create_high_res_timer();
     if (!z->ev) return CELL_SPURS_CORE_ERROR_NOMEM;
     z->on = 1;
     __atomic_store_n(&s_zp_any, 1, __ATOMIC_SEQ_CST);

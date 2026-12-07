@@ -12,6 +12,9 @@
 #include "rsx_draw_engine.h"
 #include "cellGcmSys.h"
 #include "../../runtime/platform/win32_compat.h"
+#ifndef _WIN32
+#include "../../runtime/platform/msvc_compat.h"
+#endif
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
@@ -2137,10 +2140,7 @@ int cellGcm_ref_wait(unsigned cap_us)
     if (n.QuadPart - t_rw_read_qpc > f / 500) { if (st) __atomic_add_fetch(&s_rw_spin, 1, __ATOMIC_RELAXED); return 0; }
     if (InterlockedCompareExchange(&s_rw_owner, 1, 0) != 0) { if (st) __atomic_add_fetch(&s_rw_spin, 1, __ATOMIC_RELAXED); return 0; }
     if (!s_rw_ev) s_rw_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-    if (!t_rw_timer) t_rw_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!t_rw_timer) t_rw_timer = ps3_create_high_res_timer();
     if (!s_rw_ev || !t_rw_timer) { InterlockedExchange(&s_rw_owner, 0); return 0; }
     if (st) __atomic_add_fetch(&s_rw_calls, 1, __ATOMIC_RELAXED);
     const LONGLONG t0 = n.QuadPart, cap = t0 + (LONGLONG)cap_us * f / 1000000, gap = f / 5000;   /* the gate */
@@ -2481,9 +2481,6 @@ static volatile long long s_pace_due_us;   /* due time of the flip this pass sto
 static int s_pace_on = -1, s_pace_log = -1;
 static long long s_pace_lead_us = 500, s_pace_spin_max_us = 600;
 static HANDLE s_pace_timer;
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
 #define PACE_SHORT_BINS 2000    /* 10 us bins, 0..20 ms */
 #define PACE_IVL_BINS   10000   /* 10 us bins, 0..100 ms */
 static struct {
@@ -2527,7 +2524,7 @@ static int gcm_pace_precise(void)
         if (s_pace_spin_max_us < 0) s_pace_spin_max_us = 0; if (s_pace_spin_max_us > 4000) s_pace_spin_max_us = 4000;
 #ifdef _WIN32
         if (on) {
-            s_pace_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            s_pace_timer = ps3_create_high_res_timer();
             if (!s_pace_timer) on = 0;
         }
 #else

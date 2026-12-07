@@ -456,7 +456,7 @@ static void test_init_once(void)
 /* ---- waitable timers ----------------------------------------------------- */
 static void test_timers(void)
 {
-    HANDLE t = CreateWaitableTimerA(NULL, FALSE, NULL);
+    HANDLE t = ps3_create_high_res_timer();
     CHECK(t != NULL);
     CHECK(WaitForSingleObject(t, 0) == WAIT_TIMEOUT);          /* not set */
     LARGE_INTEGER due; due.QuadPart = -30 * 10000LL;           /* 30 ms, relative */
@@ -480,6 +480,17 @@ static void test_timers(void)
     t0 = now_ms();
     CHECK(WaitForMultipleObjects(2, hs, FALSE, 5000) == WAIT_OBJECT_0 + 1);   /* the timer, when due */
     CHECK(now_ms() - t0 >= 25);
+    HANDLE manual = CreateWaitableTimerA(NULL, TRUE, NULL);
+    CHECK(manual != NULL);
+    CHECK(SetWaitableTimer(manual, &due, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(manual, 5000) == WAIT_OBJECT_0);
+    CHECK(CancelWaitableTimer(manual));
+    CHECK(WaitForSingleObject(manual, 0) == WAIT_OBJECT_0);
+    due.QuadPart = -5000 * 10000LL;
+    CHECK(SetWaitableTimer(manual, &due, 0, NULL, NULL, FALSE));
+    CHECK(CancelWaitableTimer(manual));
+    CHECK(WaitForSingleObject(manual, 0) == WAIT_TIMEOUT);
+    CloseHandle(manual);
     CloseHandle(e); CloseHandle(t);
 }
 

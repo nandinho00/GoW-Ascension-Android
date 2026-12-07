@@ -1164,6 +1164,11 @@ uint32_t spu_mfc_tag_completed(spu_context* ctx) { return mfc_for(ctx)->tag_comp
  * outside the context, so a replayed run gets its tag state from here. */
 static void spu_mfc_tag_completed_set(spu_context* ctx, uint32_t v) { mfc_for(ctx)->tag_completed = v; }
 static const spu_iojrn_rt s_spu_iojrn_rt = { SPU_IOJRN_VERSION, spu_mfc_tag_completed, spu_mfc_tag_completed_set };
+#ifndef _WIN32
+/* The optional title recorder can override these bindings. */
+__attribute__((weak)) SPU_THREAD_LOCAL const spu_iojrn_ops* t_spu_iojrn;
+__attribute__((weak)) const spu_iojrn_rt* g_spu_iojrn_rt;
+#endif
 __attribute__((constructor)) static void spu_iojrn_rt_announce(void) { g_spu_iojrn_rt = &s_spu_iojrn_rt; }
 
 void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi)
@@ -2343,7 +2348,9 @@ static __attribute__((noinline)) void spu_dec_hist_note(const spu_context* ctx, 
     if (!t0) { s_t0 = now; return; }
     if (now - t0 < 5000000ull || !__atomic_compare_exchange_n(&s_t0, &t0, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         return;
+#ifdef _WIN32
     extern char __ImageBase;
+#endif
     static long long snap[DH];
     long long tot = 0;
     for (int k = 0; k < DH; k++) { snap[k] = __atomic_exchange_n(&s_n[k], 0, __ATOMIC_RELAXED); tot += snap[k]; }
@@ -2352,8 +2359,12 @@ static __attribute__((noinline)) void spu_dec_hist_note(const spu_context* ctx, 
         int best = -1;
         for (int k = 0; k < DH; k++) if (snap[k] > 0 && (best < 0 || snap[k] > snap[best])) best = k;
         if (best < 0) break;
+#ifdef _WIN32
         fprintf(stderr, "[dec-hist] %10lld  img=%d rva=0x%llX\n", snap[best], s_img[best],
                 (unsigned long long)((uintptr_t)s_ra[best] - (uintptr_t)&__ImageBase));
+#else
+        fprintf(stderr, "[dec-hist] %10lld  img=%d pc=%p\n", snap[best], s_img[best], s_ra[best]);
+#endif
         snap[best] = 0;
     }
 }

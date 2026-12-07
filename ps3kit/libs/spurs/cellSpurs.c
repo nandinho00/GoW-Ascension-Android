@@ -622,7 +622,32 @@ static SRWLOCK s_workload_registry_lock = SRWLOCK_INIT;
  * whose bit is set here is never admitted to an SPU slot nor picked by a poll (a policy module
  * already running keeps its SPU until it leaves). The hooks are NULL unless nexec installs them. */
 volatile uint32_t g_spurs_wid_block;
-volatile long long g_spurs_wid_cycles[32];   /* nexec: thread CPU cycles of each wid's PM runs */
+#ifdef _WIN32
+volatile long long g_spurs_wid_cycles[32];
+#else
+static volatile long long s_spurs_wid_cpu_ns[32];
+#endif
+
+static BOOL spurs_read_thread_cpu(ULONG64* sample)
+{
+#ifdef _WIN32
+    return QueryThreadCycleTime(GetCurrentThread(), sample);
+#else
+    return ps3_thread_cpu_ns(sample);
+#endif
+}
+
+static void spurs_record_thread_cpu(u32 wid, ULONG64 start)
+{
+    ULONG64 end;
+    if (!spurs_read_thread_cpu(&end) || end < start) return;
+#ifdef _WIN32
+    __atomic_add_fetch(&g_spurs_wid_cycles[wid & 31u], (long long)(end - start), __ATOMIC_RELAXED);
+#else
+    __atomic_add_fetch(&s_spurs_wid_cpu_ns[wid & 31u], (long long)(end - start), __ATOMIC_RELAXED);
+#endif
+}
+
 void (*g_spurs_wkl_added_hook)(uint32_t spurs_ea, uint32_t wid, uint64_t data, const char* cls, const char* inst);
 void (*volatile g_spurs_ready_hook)(uint32_t spurs_ea, uint32_t wid);
 /* NEXEC_INLINE (ascension host/spu/wip/ndirect, 2026-11-07): an admitted EDGE run (wids 15-17) served by the
@@ -2802,7 +2827,8 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
         /* nexec: CPU cycles per wid -- only while nexec is installed (merge: the default build pays no syscall per run)
          * and its stats line wants them (six: spurs_nx_cycles_on) */
         const int nx_cyc = g_spurs_wkl_added_hook != NULL && spurs_nx_cycles_on();
-        ULONG64 nx_cy0 = 0; if (nx_cyc) QueryThreadCycleTime(GetCurrentThread(), &nx_cy0);
+        ULONG64 nx_cy0;
+        const BOOL nx_sampled = nx_cyc && spurs_read_thread_cpu(&nx_cy0);
         int nx_inl = -1; unsigned nx_inl_polls = 0;   /* NEXEC_INLINE */
         /* nspu (2026-11-08): also RenJobSet / RenderJobs (wids 9-13), NRENDER_INLINE */
         if (g_spurs_inline_hook && ((slot->wid >= 15 && slot->wid <= 17) || (slot->wid >= 9 && slot->wid <= 13)))
@@ -2832,8 +2858,7 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
             if (nx_inl == 0 && g_spurs_inline_pm_done) g_spurs_inline_pm_done();
         }
         if (boost_old != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), boost_old);
-        if (nx_cyc) { ULONG64 nx_cy1 = 0; QueryThreadCycleTime(GetCurrentThread(), &nx_cy1);
-          __atomic_add_fetch(&g_spurs_wid_cycles[slot->wid & 31u], (long long)(nx_cy1 - nx_cy0), __ATOMIC_RELAXED); }
+        if (nx_sampled) spurs_record_thread_cpu(slot->wid, nx_cy0);
         { extern void cellGcm_park_kick_flush(void); cellGcm_park_kick_flush(); }   /* GCM_PARK_KICK=2, GCM_PARK_HOLD_US */
         const unsigned long long wt1 = ps3_qpc_us();
         __atomic_add_fetch(&g_perf_spu_busy_us, (long long)(wt1 - wt0), __ATOMIC_RELAXED);
@@ -3218,11 +3243,8 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
     int kpark_level = 1;
     { const char* e = getenv("SPURS_KERNEL_PARK"); if (e && *e == '2') kpark_level = 2; }
     if (kpark && !si->kev) si->kev = CreateEventA(NULL, FALSE, FALSE, NULL);
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
     if (kpark == 1 && !si->ktimer)
-        si->ktimer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        si->ktimer = ps3_create_high_res_timer();
     if (!si->kev || (kpark == 1 && !si->ktimer)) kpark = 0;
     if (kpark == 1) {   /* SPU commits to the instance lines wake the parked kernel (spurs_line_committed) */
         extern void (*g_spu_line_commit_hook)(uint32_t);

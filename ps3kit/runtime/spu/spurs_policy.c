@@ -38,7 +38,11 @@ extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
  * run (one line per SPU, so the workers do not share a cache line) and read
  * without locks by spu_running_dump: diagnostics only. */
 extern unsigned long long ps3_qpc_us(void);
+#ifdef _MSC_VER
 static __declspec(align(64)) struct {
+#else
+_Alignas(64) static struct {
+#endif
     spu_context* volatile ctx;
     volatile unsigned long long t0;
     volatile uint32_t wid;

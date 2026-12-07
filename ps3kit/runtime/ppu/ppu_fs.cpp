@@ -74,8 +74,12 @@ extern "C" uint8_t* vm_base;
 extern "C" void ppu_guest_caller(char* out, size_t n);
 extern "C" uint32_t ppu_vm_size;
 extern "C" void     ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
+#ifndef vm_write32
 extern "C" void     vm_write32(uint64_t a, uint32_t v);
+#endif
+#ifndef vm_write64
 extern "C" void     vm_write64(uint64_t a, uint64_t v);
+#endif
 #include "../platform/win32_backtrace.h"   /* RtlCaptureStackBackTrace / GetModuleHandleA on POSIX */
 
 /* Host root that the PS3 mount points map into (dir containing PS3_GAME). */
