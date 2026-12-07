@@ -16,8 +16,8 @@ android {
         applicationId 'com.nandogaming.ascension.diagnostics'
         minSdk 35
         targetSdk 35
-        versionCode 2
-        versionName '0.2'
+        versionCode 3
+        versionName '0.3'
         ndk { abiFilters 'arm64-v8a' }
     }
     compileOptions {
@@ -44,7 +44,7 @@ tasks.named('preBuild').configure {
         def tests = ['ps3recomp_boot_smoke', 'fiber_switch', 'sync_stress',
                      'test_win32_compat', 'test_spu_sdcrz', 'test_spu_int_neon',
                      'test_spu_float_neon', 'test_spu_shufb', 'test_spu_dma_fast',
-                     'test_spu_coherency', 'runner', 'device']
+                     'test_spu_coherency', 'ps3recomp_host', 'runner', 'device']
         def required = tests.collect { new File(root, "jniLibs/arm64-v8a/libdiag_${it}.so") }
         required += new File(root, 'assets/smoke.elf')
         if (required.any { !it.isFile() || it.length() == 0 }) {

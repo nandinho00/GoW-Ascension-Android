@@ -78,7 +78,22 @@ common=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DANDROID_ABI=arm64-v8a
 "$cmake" --build "$build/sdl" --parallel "$jobs"
 "$cmake" --install "$build/sdl"
 
-"$cmake" -S "$kit" -B "$build/ps3kit" "${common[@]}" \
+graphics=(-DPS3RECOMP_RSX_VULKAN=OFF)
+if [[ ${PS3KIT_ANDROID_VULKAN:-0} == 1 ]]; then
+    shader_build="$build/glslang"
+    shader_prefix="$build/glslang-prefix"
+    if [[ -n ${PS3KIT_ANDROID_GLSLANG_PREFIX:-} ]]; then
+        shader_prefix="$PS3KIT_ANDROID_GLSLANG_PREFIX"
+    else
+        "$kit/scripts/android/build-glslang.sh" "$ndk" "$shader_build" "$shader_prefix" "$flexible"
+    fi
+    test -f "$shader_prefix/lib/cmake/glslang/glslang-config.cmake"
+    shader_cmake="$shader_prefix/lib/cmake"
+    graphics=(-DPS3RECOMP_RSX_VULKAN=ON "-Dglslang_DIR=$shader_cmake/glslang"
+              "-DSPIRV-Tools-opt_DIR=$shader_cmake/SPIRV-Tools-opt"
+              "-DSPIRV-Tools_DIR=$shader_cmake/SPIRV-Tools")
+fi
+"$cmake" -S "$kit" -B "$build/ps3kit" "${common[@]}" "${graphics[@]}" \
     "-DSDL2_DIR=$prefix/lib/cmake/SDL2" "-DPython3_EXECUTABLE=$(command -v "$python")" \
     -DPS3RECOMP_BUILD_TESTS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 "$cmake" --build "$build/ps3kit" --parallel "$jobs"
@@ -91,6 +106,14 @@ for target in ps3recomp_boot_smoke tests/android/test_spu_int_neon tests/android
     tests/fiber_switch/fiber_switch tests/sync_stress/sync_stress; do
     install -m 0755 "$build/ps3kit/$target" "$bin/${target##*/}"
 done
+if [[ ${PS3KIT_ANDROID_VULKAN:-0} == 1 ]]; then
+    install -m 0755 "$build/ps3kit/ps3recomp_host" "$bin/ps3recomp_host"
+    for notice in glslang-LICENSE.txt SPIRV-Tools-LICENSE SPIRV-Headers-LICENSE; do
+        install -m 0644 "$shader_prefix/share/ps3kit-licenses/$notice" "$bin/$notice"
+    done
+else
+    rm -f "$bin/ps3recomp_host"
+fi
 install -m 0644 "$build/ps3kit/smoke/smoke.elf" "$bin/smoke.elf"
 install -m 0644 "$build/ps3kit/libps3recomp_runtime.a" "$bin/libps3recomp_runtime.a"
 install -m 0644 "$ndk/NOTICE.toolchain" "$bin/NDK-NOTICE.toolchain"

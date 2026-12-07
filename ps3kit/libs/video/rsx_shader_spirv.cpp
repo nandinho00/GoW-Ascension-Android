@@ -18,6 +18,7 @@
 #include "rsx_shader_spirv.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(PS3RECOMP_HAVE_SPIRV_TRANSLATION)
@@ -116,6 +117,24 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
         snprintf(n, sizeof n, "%zu words, room for %u", spirv.size(), max_words);
         put_log(log, log_size, "SPIR-V output too large", n);
         return -1;
+    }
+    const char* dump = getenv("PS3RECOMP_VK_SPIRV_DUMP");
+    if (dump && *dump) {
+        static unsigned serial;
+        char path[4096];
+        int count = snprintf(path, sizeof path, "%s/%s-%u.spv", dump,
+                             stage == RSX_SHADER_STAGE_VERTEX ? "vertex" : "fragment",
+                             __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED));
+        FILE* file = count > 0 && (size_t)count < sizeof path ? fopen(path, "wb") : nullptr;
+        if (!file) {
+            put_log(log, log_size, "SPIR-V debug dump could not be opened", dump);
+            return -1;
+        }
+        bool complete = fwrite(spirv.data(), sizeof(u32), spirv.size(), file) == spirv.size();
+        if (fclose(file) != 0 || !complete) {
+            put_log(log, log_size, "SPIR-V debug dump could not be written", path);
+            return -1;
+        }
     }
     memcpy(words, spirv.data(), spirv.size() * sizeof(u32));
     *out_words = (u32)spirv.size();

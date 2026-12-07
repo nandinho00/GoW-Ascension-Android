@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { DIAG_FAIL = 100, DIAG_CRASH, DIAG_TIMEOUT, DIAG_ERROR };
+enum { DIAG_FAIL = 100, DIAG_CRASH, DIAG_TIMEOUT, DIAG_ERROR, DIAG_UNSUPPORTED };
 
 static long long millis(void)
 {
@@ -88,5 +88,5 @@ int main(int argc, char **argv)
     if (count != 0) return DIAG_ERROR;
     int code = WEXITSTATUS(status);
     fprintf(stderr, "\n[runner] código de saída %d\n", code);
-    return code == 0 ? 0 : DIAG_FAIL;
+    return code == 0 ? 0 : code == 77 ? DIAG_UNSUPPORTED : DIAG_FAIL;
 }

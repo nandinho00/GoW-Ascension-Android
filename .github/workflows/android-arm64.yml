@@ -24,6 +24,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           JOBS: "3"
+          PS3KIT_ANDROID_VULKAN: ${{ matrix.pages == 16 && '1' || '0' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ps3kit-android-arm64-api35-page${{ matrix.pages }}
@@ -31,6 +32,14 @@ jobs:
             ${{ runner.temp }}/ps3kit/arm64-api35-page${{ matrix.pages }}/artifacts/
             !${{ runner.temp }}/ps3kit/arm64-api35-page${{ matrix.pages }}/artifacts/libps3recomp_runtime.a
           if-no-files-found: error
+      - name: Cache Gradle dependencies
+        if: matrix.pages == 16
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-diagnostics-${{ runner.os }}-${{ hashFiles('diagnostics/**/*.gradle', 'diagnostics/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Build and verify diagnostic APK
         if: matrix.pages == 16
         env:
@@ -48,6 +57,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: matrix.pages == 16
         with:
-          name: Ascension-Runtime-Test-v0.2-arm64
-          path: ${{ runner.temp }}/diagnostics/Ascension-Runtime-Test-v0.2-arm64.apk
+          name: Ascension-Runtime-Test-v0.3-arm64
+          path: ${{ runner.temp }}/diagnostics/Ascension-Runtime-Test-v0.3-arm64.apk
           if-no-files-found: error

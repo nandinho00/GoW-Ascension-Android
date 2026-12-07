@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -13,6 +14,7 @@ import android.os.SystemClock;
 import android.text.format.Formatter;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -62,8 +64,13 @@ public final class MainActivity extends Activity {
         "test_spu_dma_fast", "test_spu_coherency"
     };
 
+    private static final String[] GRAPHICS = {
+        "clear", "draw", "tex", "shader", "depth", "mip", "rtt", "depthtex", "mrt", "mrt-a", "cube", "depthbounds"
+    };
+    private static final String GRAPHICS_PREFIX = "RSX Vulkan · ";
+
     private enum Status {
-        PASS(GREEN), FAIL(RED), TIMEOUT(WARN), CRASH(RED), ERRO(WARN);
+        PASS(GREEN), FAIL(RED), TIMEOUT(WARN), CRASH(RED), ERRO(WARN), UNSUPPORTED(WARN);
         final int color;
         Status(int color) { this.color = color; }
     }
@@ -72,12 +79,13 @@ public final class MainActivity extends Activity {
     private final ExecutorService watchdog = Executors.newSingleThreadExecutor();
     private final Object processLock = new Object();
     private final List<Button> buttons = new ArrayList<>();
-    private final TextView[] results = new TextView[TESTS.length];
+    private final TextView[] results = new TextView[TESTS.length + GRAPHICS.length];
     private final StringBuilder preview = new StringBuilder();
     private volatile boolean closed;
     private Process runningProcess;
     private TextView device, summary, output;
     private ProgressBar progress;
+    private ImageView graphicsFrame;
     private Button copy, export, share;
     private Path log;
     private String deviceText;
@@ -132,6 +140,23 @@ public final class MainActivity extends Activity {
             buttons.add(run);
             results[i] = label("Aguardando", 13, MUTED);
             row.addView(results[i]);
+        }
+
+        column.addView(label("Testes gráficos · Vulkan RSX", 19, TEXT));
+        column.addView(label("Quadros offscreen com leitura de pixels", 14, MUTED));
+        graphicsFrame = new ImageView(this);
+        graphicsFrame.setAdjustViewBounds(true);
+        graphicsFrame.setContentDescription("Quadro renderizado no teste Vulkan RSX");
+        graphicsFrame.setVisibility(android.view.View.GONE);
+        column.addView(graphicsFrame, new LinearLayout.LayoutParams(-1, -2));
+        for (int i = 0; i < GRAPHICS.length; i++) {
+            String test = GRAPHICS_PREFIX + GRAPHICS[i];
+            Button run = button(test);
+            run.setOnClickListener(view -> start(new String[]{test}));
+            column.addView(run);
+            buttons.add(run);
+            results[TESTS.length + i] = label("Aguardando", 13, MUTED);
+            column.addView(results[TESTS.length + i]);
         }
 
         column.addView(label("Saída nativa", 19, TEXT));
@@ -222,6 +247,10 @@ public final class MainActivity extends Activity {
         preview.setLength(0);
         output.setText("");
         summary.setText("Preparando " + selected.length + " teste(s)…");
+        if (selected[0].startsWith(GRAPHICS_PREFIX)) {
+            graphicsFrame.setImageDrawable(null);
+            graphicsFrame.setVisibility(android.view.View.GONE);
+        }
         for (String test : selected) setResult(test, "Na fila", MUTED);
         // Capture the device snapshot on the UI thread.
         final String header = deviceText;
@@ -259,7 +288,8 @@ public final class MainActivity extends Activity {
                 });
             }
             String text = "Resumo · PASS " + counts[0] + " · FAIL " + counts[1]
-                + " · TIMEOUT " + counts[2] + " · CRASH " + counts[3] + " · ERRO " + counts[4];
+                + " · TIMEOUT " + counts[2] + " · CRASH " + counts[3] + " · ERRO " + counts[4]
+                + " · UNSUPPORTED " + counts[5];
             appendLog("\n" + text + "\n");
             post(() -> summary.setText(text));
         } catch (IOException error) {
@@ -280,7 +310,15 @@ public final class MainActivity extends Activity {
             ArrayList<String> command = new ArrayList<>();
             command.add(new File(nativeDir, "libdiag_runner.so").getPath());
             command.add("120000");
-            command.add(new File(nativeDir, "libdiag_" + test + ".so").getPath());
+            boolean graphics = test.startsWith(GRAPHICS_PREFIX);
+            String executable = graphics ? "ps3recomp_host" : test;
+            command.add(new File(nativeDir, "libdiag_" + executable + ".so").getPath());
+            if (graphics) {
+                command.add("--strict");
+                command.add("--frames=2");
+                String mode = test.substring(GRAPHICS_PREFIX.length());
+                if (!mode.equals("clear")) command.add("--" + mode);
+            }
             if (test.equals("ps3recomp_boot_smoke")) {
                 try (InputStream fixture = getAssets().open("smoke.elf")) {
                     Files.copy(fixture, temp.resolve("smoke.elf"));
@@ -292,6 +330,10 @@ public final class MainActivity extends Activity {
                 ProcessBuilder builder = new ProcessBuilder(command).directory(temp.toFile())
                     .redirectErrorStream(true);
                 builder.environment().put("TMPDIR", temp.toAbsolutePath().toString());
+                if (graphics) {
+                    builder.environment().put("PS3RECOMP_VK_GUEST_PROGRAMS", "1");
+                    builder.environment().put("PS3RECOMP_VK_DUMP", "frame.ppm");
+                }
                 process = builder.start();
                 runningProcess = process;
             }
@@ -318,11 +360,19 @@ public final class MainActivity extends Activity {
                 }
                 int code = process.waitFor();
                 if (timedOut.get()) return Status.TIMEOUT;
+                if (graphics && code == 0) {
+                    Bitmap frame = readGraphicsFrame(temp.resolve("frame.ppm"));
+                    post(() -> {
+                        graphicsFrame.setImageBitmap(frame);
+                        graphicsFrame.setVisibility(android.view.View.VISIBLE);
+                    });
+                }
                 return switch (code) {
                     case 0 -> Status.PASS;
                     case 100 -> Status.FAIL;
                     case 101 -> Status.CRASH;
                     case 102 -> Status.TIMEOUT;
+                    case 104 -> Status.UNSUPPORTED;
                     default -> code >= 128 ? Status.CRASH : Status.ERRO;
                 };
             } finally {
@@ -339,6 +389,21 @@ public final class MainActivity extends Activity {
                 appendLog("[app] Falha ao limpar pasta temporária: " + error + "\n");
             }
         }
+    }
+
+    private static Bitmap readGraphicsFrame(Path path) throws IOException {
+        // The RSX fixture's fixed 1280×720 render target. The backend emits P6.
+        byte[] header = "P6\n1280 720\n255\n".getBytes(StandardCharsets.US_ASCII);
+        int[] pixels = new int[1280 * 720];
+        if (Files.size(path) != header.length + pixels.length * 3L)
+            throw new IOException("Tamanho inesperado do readback Vulkan");
+        byte[] ppm = Files.readAllBytes(path);
+        if (!Arrays.equals(header, Arrays.copyOf(ppm, header.length)))
+            throw new IOException("Formato inesperado do readback Vulkan");
+        for (int i = 0, j = header.length; i < pixels.length; i++, j += 3)
+            pixels[i] = 0xff000000 | (ppm[j] & 255) << 16
+                | (ppm[j + 1] & 255) << 8 | (ppm[j + 2] & 255);
+        return Bitmap.createBitmap(pixels, 1280, 720, Bitmap.Config.ARGB_8888);
     }
 
     private void appendLog(String text) throws IOException {
@@ -363,7 +428,9 @@ public final class MainActivity extends Activity {
     }
 
     private void setResult(String test, String text, int color) {
-        int index = Arrays.asList(TESTS).indexOf(test);
+        int index = test.startsWith(GRAPHICS_PREFIX)
+            ? TESTS.length + Arrays.asList(GRAPHICS).indexOf(test.substring(GRAPHICS_PREFIX.length()))
+            : Arrays.asList(TESTS).indexOf(test);
         results[index].setText(text);
         results[index].setTextColor(color);
     }

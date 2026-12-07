@@ -48,14 +48,16 @@ list(FILTER HLE_SOURCES EXCLUDE REGEX "/tests/")
 # The Vulkan RSX backend is opt-in while it grows (stage V0: clear + present).
 # It loads libvulkan at run time, so building needs only the Vulkan headers --
 # no target-architecture libvulkan, which keeps cross-compiling simple.
-option(PS3RECOMP_RSX_VULKAN "Build the Vulkan RSX backend (Linux)" OFF)
+option(PS3RECOMP_RSX_VULKAN "Build the Vulkan RSX backend (Linux/Android)" OFF)
 list(FILTER HLE_SOURCES EXCLUDE REGEX "rsx_vulkan_backend\\.c$")
 if(PS3RECOMP_RSX_VULKAN)
     if(WIN32 OR APPLE)
-        message(FATAL_ERROR "PS3RECOMP_RSX_VULKAN is Linux-only for now")
+        message(FATAL_ERROR "PS3RECOMP_RSX_VULKAN requires Linux or Android")
     endif()
-    find_path(PS3RECOMP_VULKAN_INCLUDE_DIR vulkan/vulkan.h)
-    if(NOT PS3RECOMP_VULKAN_INCLUDE_DIR)
+    if(NOT ANDROID)
+        find_path(PS3RECOMP_VULKAN_INCLUDE_DIR vulkan/vulkan.h)
+    endif()
+    if(NOT ANDROID AND NOT PS3RECOMP_VULKAN_INCLUDE_DIR)
         message(FATAL_ERROR "Vulkan headers not found. Debian/Ubuntu: "
             "libvulkan-dev, Fedora: vulkan-headers -- or pass "
             "-DPS3RECOMP_VULKAN_INCLUDE_DIR=<dir containing vulkan/vulkan.h>")
@@ -195,7 +197,9 @@ if(APPLE)
 endif()
 
 if(PS3RECOMP_RSX_VULKAN)
-    target_include_directories(ps3recomp_runtime PRIVATE "${PS3RECOMP_VULKAN_INCLUDE_DIR}")
+    if(NOT ANDROID)
+        target_include_directories(ps3recomp_runtime PRIVATE "${PS3RECOMP_VULKAN_INCLUDE_DIR}")
+    endif()
     # PUBLIC: ps3recomp_host selects its backend on this definition.
     target_compile_definitions(ps3recomp_runtime PUBLIC PS3RECOMP_RSX_VULKAN)
     target_link_libraries(ps3recomp_runtime PUBLIC ${CMAKE_DL_LIBS})
@@ -321,6 +325,9 @@ if(PS3RECOMP_RSX_VULKAN)
         message(STATUS "  Vulkan:       guest programs available (glslang ${glslang_VERSION}); "
                        "opt in with PS3RECOMP_VK_GUEST_PROGRAMS=1")
     else()
+        if(ANDROID)
+            message(FATAL_ERROR "Android Vulkan fixtures require target-built glslang")
+        endif()
         message(STATUS "  Vulkan:       glslang not found; guest programs unavailable")
     endif()
 endif()

@@ -8,8 +8,8 @@ from pathlib import Path
 
 tool, libdir, *archive = sys.argv[1:]
 libraries = sorted(Path(libdir).glob("libdiag_*.so"))
-if len(libraries) != 12:
-    raise SystemExit(f"Expected 12 native libraries, found {len(libraries)}")
+if len(libraries) != 13:
+    raise SystemExit(f"Expected 13 native libraries, found {len(libraries)}")
 for library in libraries:
     info = subprocess.check_output([tool, "-h", "-l", "--notes", str(library)], text=True)
     loads = [line.split() for line in info.splitlines() if line.strip().startswith("LOAD ")]
@@ -30,4 +30,4 @@ if archive:
         for library in libraries:
             if apk.read(f"lib/arm64-v8a/{library.name}") != library.read_bytes():
                 raise SystemExit(f"APK modified the installed binary: {library.name}")
-print("Verified 10 tests, runner and JNI device probe: AArch64, 16 KiB LOAD alignment.")
+print("Verified 10 runtime tests, Vulkan host, runner and JNI device probe: AArch64, 16 KiB LOAD alignment.")

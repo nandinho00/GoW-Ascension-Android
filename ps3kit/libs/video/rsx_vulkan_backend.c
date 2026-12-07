@@ -231,11 +231,15 @@ static vk_state s_vk;
  * -------------------------------------------------------------------------*/
 static int vk_load_library(void)
 {
+#ifdef __ANDROID__
+    static const char* names[] = { "libvulkan.so" };
+#else
     static const char* names[] = { "libvulkan.so.1", "libvulkan.so" };
+#endif
     for (size_t i = 0; i < sizeof names / sizeof names[0] && !s_vk.lib; i++)
         s_vk.lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
     if (!s_vk.lib) {
-        VK_LOG("no Vulkan loader found (dlopen libvulkan.so.1: %s)\n", dlerror());
+        VK_LOG("no Vulkan loader found (%s)\n", dlerror());
         return -1;
     }
     pvkGetInstanceProcAddr =
@@ -370,7 +374,15 @@ static int vk_pick_device(void)
     /* Vulkan guarantees 4096; the engine's targets and textures may use what
      * the device really has (a title's 4608-wide target on RADV). */
     s_vk.max_dim = p.limits.maxImageDimension2D >= 4096u ? p.limits.maxImageDimension2D : 4096u;
-    VK_LOG("using device %d: %s\n", best, p.deviceName);
+    VK_LOG("using device %d: %s (vendor=0x%04x device=0x%04x driver=0x%08x queue=%u)\n",
+           best, p.deviceName, p.vendorID, p.deviceID, p.driverVersion, s_vk.queue_family);
+    VK_LOG("limits: 2D=%u colorAttachments=%u timestampPeriod=%g ns; memory heaps=%u\n",
+           p.limits.maxImageDimension2D, p.limits.maxColorAttachments,
+           (double)p.limits.timestampPeriod, s_vk.memprops.memoryHeapCount);
+    for (u32 i = 0; i < s_vk.memprops.memoryHeapCount; ++i)
+        VK_LOG("heap %u: %llu MiB flags=0x%x\n", i,
+               (unsigned long long)(s_vk.memprops.memoryHeaps[i].size >> 20),
+               s_vk.memprops.memoryHeaps[i].flags);
     return 0;
 }
 
@@ -3294,6 +3306,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
      * Vulkan; without it the test stays off, as before. */
     want.depthBounds = have.depthBounds;
     s_vk.depth_bounds_ok = have.depthBounds ? 1 : 0;
+    VK_LOG("features: BC=%u depthBounds=%u; device extensions enabled: %s\n",
+           want.textureCompressionBC, want.depthBounds,
+           s_vk.windowed ? VK_KHR_SWAPCHAIN_EXTENSION_NAME : "(none, offscreen)");
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
                                .enabledExtensionCount = s_vk.windowed ? 1u : 0u,

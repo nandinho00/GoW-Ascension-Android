@@ -1208,9 +1208,10 @@ int main(int argc, char** argv)
 {
     /* frames = 0 runs until the window is closed, which is what the .app
      * bundle uses; a fixed count keeps the CI runs bounded. */
-    int frames = 3, do_draw = 0, io_alias = 0;
+    int frames = 3, do_draw = 0, io_alias = 0, strict = 0;
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--frames=", 9) == 0) frames = atoi(argv[i] + 9);
+        else if (strcmp(argv[i], "--strict") == 0) strict = 1;
         else if (strcmp(argv[i], "--draw") == 0)   do_draw = 1;
         /* --threads: no graphics at all, just the lv2 thread path. */
         else if (strcmp(argv[i], "--threads") == 0) {
@@ -1297,7 +1298,7 @@ int main(int argc, char** argv)
     if (mode_needs_translator(do_draw) && !HOST_BACKEND_GUEST_SHADERS) {
         printf("[host] %s: the %s backend runs no guest programs; nothing to check\n",
                mode_flag_name(do_draw), HOST_BACKEND_NAME);
-        return 0;
+        return strict ? 77 : 0;
     }
 
     vm_base = host_vm_alloc();
@@ -1317,7 +1318,7 @@ int main(int argc, char** argv)
                HOST_BACKEND_NAME);
         host_backend_shutdown();
         free(vm_base);
-        return 0;
+        return strict ? 77 : 0;
     }
 
     /* Bring up the GCM context exactly as a guest's cellGcmInit would. */
@@ -1428,6 +1429,10 @@ int main(int argc, char** argv)
         printf("[host] presented pixel: 0x%08X (expected 0x%08X) %s\n",
                back, want, (back & 0x00FFFFFFu) == (want & 0x00FFFFFFu) ? "OK" : "MISMATCH");
         if ((back & 0x00FFFFFFu) != (want & 0x00FFFFFFu)) rc = 3;
+    }
+    if (strict && !back) {
+        fprintf(stderr, "[host] no pixel readback\n");
+        rc = 3;
     }
     if (mode_runs_guest_programs(do_draw) && HOST_BACKEND_GUEST_SHADERS) {
         /* The pixel alone cannot prove the programs ran: a backend that

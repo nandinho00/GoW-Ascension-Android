@@ -42,4 +42,6 @@ diagnostics/build-apk.sh /caminho/para/saida /caminho/para/build-arm64/arm64-api
 
 O APK `Ascension-Runtime-Test-v0.2-arm64.apk` (versão Android 2) inclui os dez executáveis, com assinatura v2 e alinhamento ELF de 16 KiB verificados. O SHA-256 do APK local é `54d89c334ec92823bc6cf2f6866c783b4d424b5be22b3935d8dc88eb4303fcd8`. A cópia local tem o mesmo certificado de depuração do APK anterior. O workflow `.github/workflows/android-arm64.yml` também envia o APK como artefato do job de 16 KiB, usando uma chave de depuração do runner. Se o certificado do artefato de CI for diferente, exporte o log antes de desinstalar a versão anterior para instalar essa variante.
 
-A execução do APK v0.2 no POCO F5 continua pendente. Também continuam pendentes a execução num aparelho com páginas de 16 KiB e a validação em Windows. O backend Vulkan não foi alterado.
+## Validação do APK v0.2 no POCO F5
+
+Após repetir o workflow no GitHub Actions, o usuário instalou e executou o APK v0.2 no POCO F5 e informou **10/10 PASS**, com 358/358 verificações do shim Win32 e 198/198 verificações de coerência SPU. O lote terminou com zero FAIL, CRASH e TIMEOUT. O aparelho usou páginas de 4.096 bytes e reportou Adreno 725, Vulkan 1.3.284 e driver Qualcomm. Esses resultados encerram a correção da fixture no aparelho. A execução em aparelho com páginas de 16 KiB e a validação em Windows seguem pendentes.
