@@ -108,11 +108,12 @@ for target in ps3recomp_boot_smoke tests/android/test_spu_int_neon tests/android
 done
 if [[ ${PS3KIT_ANDROID_VULKAN:-0} == 1 ]]; then
     install -m 0755 "$build/ps3kit/ps3recomp_host" "$bin/ps3recomp_host"
+    install -m 0755 "$build/ps3kit/libdiag_presentation.so" "$bin/libdiag_presentation.so"
     for notice in glslang-LICENSE.txt SPIRV-Tools-LICENSE SPIRV-Headers-LICENSE; do
         install -m 0644 "$shader_prefix/share/ps3kit-licenses/$notice" "$bin/$notice"
     done
 else
-    rm -f "$bin/ps3recomp_host"
+    rm -f "$bin/ps3recomp_host" "$bin/libdiag_presentation.so"
 fi
 install -m 0644 "$build/ps3kit/smoke/smoke.elf" "$bin/smoke.elf"
 install -m 0644 "$build/ps3kit/libps3recomp_runtime.a" "$bin/libps3recomp_runtime.a"

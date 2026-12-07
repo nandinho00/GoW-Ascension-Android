@@ -2,7 +2,7 @@
 
 GoW-Ascension-Android is an experimental native ARM64 port based on BilalReloaded's [GoW-Ascension-Recomp](https://github.com/bc160201983/GoW-Ascension-Recomp).
 
-**Status: in development.** The v0.2 diagnostic APK passed all ten synthetic runtime tests on a POCO F5. The v0.3 graphics diagnostics exercise the RSX Vulkan backend with synthetic workloads. Game boot, gameplay, and frame rate remain unverified on Android.
+**Status: in development.** The v0.3 diagnostic APK passed all ten runtime tests on a POCO F5. A screen recording also shows all twelve graphics fixtures passing, including depth bounds. The v0.4 adds a continuous Vulkan presentation diagnostic at 780 × 360 and awaits device testing. Game boot, gameplay, and frame rate remain unverified on Android.
 
 - **Static recompilation.** Translate PS3 PowerPC PPU and Cell SPU code ahead of time and compile it for ARM64 with the Android NDK and Bionic.
 - **Native Vulkan.** Translate RSX commands and shaders to Vulkan and SPIR-V. The graphics diagnostics render offscreen and display the resulting pixel readback in the app.
@@ -21,7 +21,7 @@ Use Linux x86-64 with CMake, Ninja, Python, JDK 21, Android SDK API 35 and Build
 diagnostics/build-apk.sh "$PWD/out/diagnostics"
 ```
 
-The script builds the synthetic ARM64 fixtures and produces `Ascension-Runtime-Test-v0.3-arm64.apk`. For individual native build commands and Linux graphics validation, see the [Phase 4 report](docs/PHASE_4_REPORT.md).
+The script builds the synthetic ARM64 fixtures and produces `Ascension-Runtime-Test-v0.4-arm64.apk`. For individual native build commands and Linux graphics validation, see the [Phase 4 presentation report](docs/PHASE_4_1_REPORT.md).
 
 ## Credits
 

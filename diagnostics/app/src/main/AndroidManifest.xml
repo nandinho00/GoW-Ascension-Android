@@ -8,6 +8,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".PresentationActivity" android:exported="false"
+            android:process=":presentation" />
         <provider android:name=".LogProvider" android:authorities="${applicationId}.logs"
             android:exported="false" android:grantUriPermissions="true"/>
     </application>

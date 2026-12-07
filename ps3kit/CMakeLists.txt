@@ -633,3 +633,14 @@ message(STATUS "  C compiler:   ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSIO
 message(STATUS "  C++ compiler: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "  Build type:   ${CMAKE_BUILD_TYPE}")
 message(STATUS "")
+
+if(ANDROID AND PS3RECOMP_RSX_VULKAN AND PS3RECOMP_BUILD_TESTS)
+    set_target_properties(ps3recomp_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    add_library(diag_presentation SHARED
+        ../diagnostics/native/presentation.c
+        runtime/host/host_stubs.c
+    )
+    target_include_directories(diag_presentation PRIVATE libs/video include)
+    target_link_libraries(diag_presentation PRIVATE ps3recomp_runtime android m)
+    set_target_properties(diag_presentation PROPERTIES LINKER_LANGUAGE CXX)
+endif()

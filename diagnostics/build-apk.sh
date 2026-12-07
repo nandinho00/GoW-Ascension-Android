@@ -29,6 +29,7 @@ tests=(ps3recomp_boot_smoke fiber_switch sync_stress test_win32_compat test_spu_
 for test in "${tests[@]}"; do
     install -m 0755 "$fixtures/$test" "$libs/libdiag_$test.so"
 done
+install -m 0755 "$fixtures/libdiag_presentation.so" "$libs/libdiag_presentation.so"
 install -m 0644 "$fixtures/smoke.elf" "$payload/assets/smoke.elf"
 mkdir -p "$payload/assets/licenses"
 for notice in PS3Kit-LICENSE SDL2-LICENSE.txt NDK-NOTICE NDK-NOTICE.toolchain \
@@ -53,7 +54,7 @@ for attempt in 1 2 3; do
     fi
     sleep "$((attempt * 20))"
 done
-apk="$out/Ascension-Runtime-Test-v0.3-arm64.apk"
+apk="$out/Ascension-Runtime-Test-v0.4-arm64.apk"
 install -m 0644 "$here/app/build/outputs/apk/debug/app-debug.apk" "$apk"
 "$sdktools/apksigner" verify --verbose "$apk"
 "$sdktools/zipalign" -c -P 16 4 "$apk"

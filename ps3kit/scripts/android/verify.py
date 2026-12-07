@@ -38,7 +38,9 @@ for exe in sorted(root.iterdir()):
     if not exe.is_file() or not exe.stat().st_mode & 0o111:
         continue
     info = inspect("-h", "-l", "-d", "--notes", exe)
-    if not re.search(r"Machine:\s+AArch64", info) or "/system/bin/linker64" not in info or "Android" not in info:
+    has_interpreter = "/system/bin/linker64" in info
+    if (not re.search(r"Machine:\s+AArch64", info) or "Android" not in info or
+            has_interpreter == (exe.name == "libdiag_presentation.so")):
         raise SystemExit(f"{exe.name}: expected Android AArch64 ELF")
     loads = [line.split() for line in info.splitlines() if line.lstrip().startswith("LOAD ")]
     if not loads or any(int(load[-1], 16) < alignment or

@@ -55,6 +55,9 @@
 #define PS3RECOMP_RSX_VULKAN_BACKEND_H
 
 #include "rsx_commands.h"
+#ifdef __ANDROID__
+#include <vulkan/vulkan.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +67,14 @@ extern "C" {
  * the RSX backend. `title` is only logged (no window at V0).
  * Returns 0 on success, -1 on any failure (reason printed to stderr). */
 int  rsx_vulkan_backend_init(u32 width, u32 height, const char* title);
+
+#ifdef __ANDROID__
+struct ANativeWindow;
+/* A supplied loader is borrowed through shutdown. NULL selects the system loader. */
+int rsx_vulkan_android_init(struct ANativeWindow* window, PFN_vkGetInstanceProcAddr loader);
+int rsx_vulkan_android_frame(u32 argb);
+u64 rsx_vulkan_android_allocated(void);
+#endif
 
 /* Unregister and destroy every Vulkan object, then unload the library. */
 void rsx_vulkan_backend_shutdown(void);

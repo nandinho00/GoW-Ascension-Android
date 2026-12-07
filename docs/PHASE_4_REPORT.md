@@ -2,6 +2,10 @@
 
 O v0.3 integra as fixtures do backend Vulkan do RSX ao aplicativo de diagnóstico. O Linux executou os desenhos e verificou os pixels no lavapipe. No Cloud, o Android compilou e empacotou esses mesmos testes. A execução gráfica do APK no POCO F5 é a próxima validação. O resultado confirmado pelo usuário no aparelho é o lote do v0.2, com 10/10 testes nativos, registrado no [relatório da Fase 3.2](PHASE_3_2_REPORT.md).
 
+## Validação posterior do APK v0.3 no POCO F5
+
+A gravação mostra os dez testes de runtime aprovados e o PASS dos doze testes da interface gráfica, incluindo `depthbounds`. O log exportado documenta a última execução de coerência SPU com 198/198 verificações. Consulte a [separação das evidências e a correção de exportação](PHASE_4_1_REPORT.md).
+
 ## Implementação
 
 - `ps3kit/CMakeLists.txt` habilita `PS3RECOMP_RSX_VULKAN` no Android com os cabeçalhos do NDK e exige o glslang compilado para a ABI de destino quando Vulkan está habilitado.

@@ -57,6 +57,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: matrix.pages == 16
         with:
-          name: Ascension-Runtime-Test-v0.3-arm64
-          path: ${{ runner.temp }}/diagnostics/Ascension-Runtime-Test-v0.3-arm64.apk
+          name: Ascension-Runtime-Test-v0.4-arm64
+          path: ${{ runner.temp }}/diagnostics/Ascension-Runtime-Test-v0.4-arm64.apk
           if-no-files-found: error

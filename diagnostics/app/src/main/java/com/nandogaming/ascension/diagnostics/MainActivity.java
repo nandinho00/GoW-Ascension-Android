@@ -6,6 +6,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -31,6 +33,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.StandardCopyOption;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -39,6 +43,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public final class MainActivity extends Activity {
     static { System.loadLibrary("diag_device"); }
@@ -56,6 +62,7 @@ public final class MainActivity extends Activity {
     private static final int WARN = 0xffffc283;
     private static final int RED = 0xffff9a9a;
     private static final int EXPORT_LOG = 40;
+    private static final int EXPORT_DIAGNOSTICS = 41;
     private static final int DISPLAY_LIMIT = 32000;
 
     private static final String[] TESTS = {
@@ -65,7 +72,8 @@ public final class MainActivity extends Activity {
     };
 
     private static final String[] GRAPHICS = {
-        "clear", "draw", "tex", "shader", "depth", "mip", "rtt", "depthtex", "mrt", "mrt-a", "cube", "depthbounds"
+        "clear", "draw", "tex", "tex-io", "shader", "depth", "mip", "rtt", "quads",
+        "depthtex", "mrt", "mrt-a", "cube", "depthbounds"
     };
     private static final String GRAPHICS_PREFIX = "RSX Vulkan · ";
 
@@ -86,13 +94,17 @@ public final class MainActivity extends Activity {
     private TextView device, summary, output;
     private ProgressBar progress;
     private ImageView graphicsFrame;
-    private Button copy, export, share;
+    private Button copy, export, share, exportDiagnostics;
     private Path log;
+    private Path frames;
+    private SharedPreferences history;
     private String deviceText;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        log = getCacheDir().toPath().resolve("runtime-test.log");
+        log = getFilesDir().toPath().resolve("runtime-test.log");
+        frames = getFilesDir().toPath().resolve("graphics-frames");
+        history = getSharedPreferences("diagnostic-results", MODE_PRIVATE);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
@@ -112,11 +124,16 @@ public final class MainActivity extends Activity {
         deviceText = describeDevice();
         device = panel(deviceText + "\nConsultando Vulkan…", 14);
         column.addView(device);
-        Button runAll = button("Executar todos os testes");
+        Button runAll = button("Executar todos os testes de runtime");
         runAll.setTextColor(BLUE);
         buttons.add(runAll);
         column.addView(runAll);
         runAll.setOnClickListener(view -> start(TESTS.clone()));
+        Button runCombined = button("Executar runtime e gráficos");
+        buttons.add(runCombined);
+        column.addView(runCombined);
+        runCombined.setOnClickListener(view -> start(Stream.concat(Arrays.stream(TESTS),
+            Arrays.stream(graphicsTests())).toArray(String[]::new)));
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(TESTS.length);
@@ -143,6 +160,14 @@ public final class MainActivity extends Activity {
         }
 
         column.addView(label("Testes gráficos · Vulkan RSX", 19, TEXT));
+        Button runGraphics = button("Executar todos os testes gráficos");
+        buttons.add(runGraphics);
+        column.addView(runGraphics);
+        runGraphics.setOnClickListener(view -> start(graphicsTests()));
+        Button presentation = button("Abrir apresentação Vulkan · 780 × 360");
+        buttons.add(presentation);
+        column.addView(presentation);
+        presentation.setOnClickListener(view -> startActivity(new Intent(this, PresentationActivity.class)));
         column.addView(label("Quadros offscreen com leitura de pixels", 14, MUTED));
         graphicsFrame = new ImageView(this);
         graphicsFrame.setAdjustViewBounds(true);
@@ -157,6 +182,9 @@ public final class MainActivity extends Activity {
             buttons.add(run);
             results[TESTS.length + i] = label("Aguardando", 13, MUTED);
             column.addView(results[TESTS.length + i]);
+            Button show = button("Ver quadro salvo · " + GRAPHICS[i]);
+            show.setOnClickListener(view -> showSavedFrame(test));
+            column.addView(show);
         }
 
         column.addView(label("Saída nativa", 19, TEXT));
@@ -179,7 +207,15 @@ public final class MainActivity extends Activity {
             startActivityForResult(intent, EXPORT_LOG);
         });
         share.setOnClickListener(view -> shareLog());
-        enableLogActions(false);
+        exportDiagnostics = button("Exportar log e quadros (ZIP)");
+        column.addView(exportDiagnostics);
+        exportDiagnostics.setOnClickListener(view -> startActivityForResult(
+            new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "ascension-diagnostics.zip"),
+            EXPORT_DIAGNOSTICS));
+        for (String test : TESTS) restoreResult(test);
+        for (String test : graphicsTests()) restoreResult(test);
+        enableLogActions(Files.isRegularFile(log));
 
         worker.execute(() -> {
             String details = vulkanInfo();
@@ -237,6 +273,7 @@ public final class MainActivity extends Activity {
         copy.setEnabled(enabled);
         export.setEnabled(enabled);
         share.setEnabled(enabled);
+        exportDiagnostics.setEnabled(enabled);
     }
 
     private void start(String[] selected) {
@@ -247,10 +284,6 @@ public final class MainActivity extends Activity {
         preview.setLength(0);
         output.setText("");
         summary.setText("Preparando " + selected.length + " teste(s)…");
-        if (selected[0].startsWith(GRAPHICS_PREFIX)) {
-            graphicsFrame.setImageDrawable(null);
-            graphicsFrame.setVisibility(android.view.View.GONE);
-        }
         for (String test : selected) setResult(test, "Na fila", MUTED);
         // Capture the device snapshot on the UI thread.
         final String header = deviceText;
@@ -260,8 +293,7 @@ public final class MainActivity extends Activity {
     private void runTests(String[] selected, String header) {
         int[] counts = new int[Status.values().length];
         try {
-            Files.write(log, ("Ascension Runtime Test\n" + header + "\n").getBytes(StandardCharsets.UTF_8));
-            showLog(header + "\n");
+            appendLog("\n=== Ascension Runtime Test · " + Instant.now() + " ===\n" + header + "\n");
             for (int i = 0; i < selected.length && !closed; i++) {
                 String test = selected[i];
                 post(() -> {
@@ -282,6 +314,7 @@ public final class MainActivity extends Activity {
                 String result = status.name() + " · " + ms + " ms";
                 appendLog(result + "\n");
                 final int color = status.color, complete = i + 1;
+                history.edit().putString(test, result).putInt(test + ".color", color).apply();
                 post(() -> {
                     setResult(test, result, color);
                     progress.setProgress(complete);
@@ -362,10 +395,12 @@ public final class MainActivity extends Activity {
                 if (timedOut.get()) return Status.TIMEOUT;
                 if (graphics && code == 0) {
                     Bitmap frame = readGraphicsFrame(temp.resolve("frame.ppm"));
-                    post(() -> {
-                        graphicsFrame.setImageBitmap(frame);
-                        graphicsFrame.setVisibility(android.view.View.VISIBLE);
-                    });
+                    try {
+                        saveFrame(test, frame);
+                    } catch (IOException error) {
+                        appendLog("[app] Falha ao salvar quadro: " + error + "\n");
+                    }
+                    post(() -> displayFrame(test, frame));
                 }
                 return switch (code) {
                     case 0 -> Status.PASS;
@@ -406,8 +441,60 @@ public final class MainActivity extends Activity {
         return Bitmap.createBitmap(pixels, 1280, 720, Bitmap.Config.ARGB_8888);
     }
 
+    private static String[] graphicsTests() {
+        return Arrays.stream(GRAPHICS).map(mode -> GRAPHICS_PREFIX + mode).toArray(String[]::new);
+    }
+
+    private void restoreResult(String test) {
+        String result = history.getString(test, null);
+        if (result != null) setResult(test, result, history.getInt(test + ".color", MUTED));
+    }
+
+    private Path framePath(String test) {
+        return frames.resolve(test.substring(GRAPHICS_PREFIX.length()) + ".png");
+    }
+
+    private void saveFrame(String test, Bitmap frame) throws IOException {
+        Files.createDirectories(frames);
+        Path staging = Files.createTempFile(frames, "frame-", ".png");
+        try {
+            try (OutputStream out = Files.newOutputStream(staging)) {
+                if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out))
+                    throw new IOException("Falha na compressão PNG");
+            }
+            Files.move(staging, framePath(test), StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(staging);
+        }
+    }
+
+    private void showSavedFrame(String test) {
+        worker.execute(() -> {
+            Bitmap frame = BitmapFactory.decodeFile(framePath(test).toString());
+            post(() -> {
+                if (frame == null) {
+                    toast("Ainda não há quadro salvo deste teste");
+                    return;
+                }
+                ImageView image = new ImageView(this);
+                image.setAdjustViewBounds(true);
+                image.setImageBitmap(frame);
+                new android.app.AlertDialog.Builder(this).setTitle(test)
+                    .setView(image).setPositiveButton("Fechar", null).show();
+            });
+        });
+    }
+
+    private void displayFrame(String test, Bitmap frame) {
+        graphicsFrame.setContentDescription("Quadro renderizado · " + test);
+        graphicsFrame.setImageBitmap(frame);
+        graphicsFrame.setVisibility(android.view.View.VISIBLE);
+    }
+
     private void appendLog(String text) throws IOException {
-        Files.write(log, text.getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+        Files.write(log, text.getBytes(StandardCharsets.UTF_8),
+            StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         showLog(text);
     }
 
@@ -473,17 +560,39 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != EXPORT_LOG || result != RESULT_OK || data == null || data.getData() == null) return;
+        if ((request != EXPORT_LOG && request != EXPORT_DIAGNOSTICS) ||
+            result != RESULT_OK || data == null || data.getData() == null) return;
         Uri destination = data.getData();
         worker.execute(() -> {
             try (OutputStream out = getContentResolver().openOutputStream(destination, "wt")) {
                 if (out == null) throw new IOException("Destino indisponível");
-                Files.copy(log, out);
-                post(() -> toast("Log exportado"));
+                if (request == EXPORT_DIAGNOSTICS) {
+                    try (ZipOutputStream zip = new ZipOutputStream(out)) {
+                        zipFile(zip, log, "ascension-runtime-test.txt");
+                        for (String mode : GRAPHICS) {
+                            Path frame = framePath(GRAPHICS_PREFIX + mode);
+                            if (Files.isRegularFile(frame)) zipFile(zip, frame, "frames/" + mode + ".png");
+                        }
+                    }
+                } else {
+                    Files.copy(log, out);
+                }
+                post(() -> toast("Diagnóstico exportado"));
             } catch (IOException error) {
                 post(() -> toast("Falha ao exportar: " + error.getMessage()));
             }
         });
+    }
+
+    private static void zipFile(ZipOutputStream zip, Path path, String entry) throws IOException {
+        zip.putNextEntry(new ZipEntry(entry));
+        Files.copy(path, zip);
+        zip.closeEntry();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (buttons.get(0).isEnabled()) enableLogActions(Files.isRegularFile(log));
     }
 
     private void toast(String text) {

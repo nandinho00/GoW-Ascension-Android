@@ -40,6 +40,10 @@
 
 #ifndef _WIN32
 
+#ifdef __ANDROID__
+#include <android/native_window.h>
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -131,7 +135,7 @@ typedef struct vk_buffer {
     VkBuffer       buf;
     VkDeviceMemory mem;
     void*          ptr;
-    VkDeviceSize   size;
+    VkDeviceSize   size, allocation;
     int            coherent;
 } vk_buffer;
 
@@ -139,6 +143,7 @@ typedef struct vk_image {
     VkImage        img;
     VkDeviceMemory mem;
     VkImageView    view;
+    VkDeviceSize   allocation;
 } vk_image;
 
 #define VK_SAMPLER_CACHE 32
@@ -198,6 +203,11 @@ typedef struct vk_state {
     u32              max_dim;         /* maxImageDimension2D of the device  */
     int              windowed;
     SDL_Window*      window;
+#ifdef __ANDROID__
+    PFN_vkGetInstanceProcAddr android_loader;
+    ANativeWindow*   android_window; /* borrowed from the Activity's render worker */
+#endif
+    VkDeviceSize     allocated;
     const char*      inst_exts[16];
     u32              inst_ext_count;
     VkSurfaceKHR     surface;
@@ -236,14 +246,21 @@ static int vk_load_library(void)
 #else
     static const char* names[] = { "libvulkan.so.1", "libvulkan.so" };
 #endif
-    for (size_t i = 0; i < sizeof names / sizeof names[0] && !s_vk.lib; i++)
-        s_vk.lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
-    if (!s_vk.lib) {
-        VK_LOG("no Vulkan loader found (%s)\n", dlerror());
-        return -1;
+#ifdef __ANDROID__
+    if (s_vk.android_loader) {
+        pvkGetInstanceProcAddr = s_vk.android_loader;
+    } else
+#endif
+    {
+        for (size_t i = 0; i < sizeof names / sizeof names[0] && !s_vk.lib; i++)
+            s_vk.lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+        if (!s_vk.lib) {
+            VK_LOG("no Vulkan loader found (%s)\n", dlerror());
+            return -1;
+        }
+        pvkGetInstanceProcAddr =
+            (PFN_vkGetInstanceProcAddr)dlsym(s_vk.lib, "vkGetInstanceProcAddr");
     }
-    pvkGetInstanceProcAddr =
-        (PFN_vkGetInstanceProcAddr)dlsym(s_vk.lib, "vkGetInstanceProcAddr");
     if (!pvkGetInstanceProcAddr) { VK_LOG("libvulkan has no vkGetInstanceProcAddr\n"); return -1; }
 #define LOAD_G(name) \
     if (!(p##name = (PFN_##name)pvkGetInstanceProcAddr(VK_NULL_HANDLE, #name))) \
@@ -421,6 +438,8 @@ static int vk_create_image_levels(vk_image* im, VkFormat fmt, u32 w, u32 h, u32 
     VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                  .allocationSize = req.size, .memoryTypeIndex = type };
     VK_CHECK(pvkAllocateMemory(s_vk.device, &mai, NULL, &im->mem), "vkAllocateMemory(image)");
+    im->allocation = req.size;
+    s_vk.allocated += req.size;
     VK_CHECK(pvkBindImageMemory(s_vk.device, im->img, im->mem, 0), "vkBindImageMemory");
     VkImageViewCreateInfo vci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im->img,
@@ -442,6 +461,7 @@ static void vk_destroy_image(vk_image* im)
     if (im->view) pvkDestroyImageView(s_vk.device, im->view, NULL);
     if (im->img)  pvkDestroyImage(s_vk.device, im->img, NULL);
     if (im->mem)  pvkFreeMemory(s_vk.device, im->mem, NULL);
+    s_vk.allocated -= im->allocation;
     memset(im, 0, sizeof *im);
 }
 
@@ -471,6 +491,8 @@ static int vk_create_host_buffer(vk_buffer* b, VkDeviceSize size, VkBufferUsageF
     VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                  .allocationSize = req.size, .memoryTypeIndex = type };
     VK_CHECK(pvkAllocateMemory(s_vk.device, &mai, NULL, &b->mem), "vkAllocateMemory(buffer)");
+    b->allocation = req.size;
+    s_vk.allocated += req.size;
     VK_CHECK(pvkBindBufferMemory(s_vk.device, b->buf, b->mem, 0), "vkBindBufferMemory");
     VK_CHECK(pvkMapMemory(s_vk.device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->ptr), "vkMapMemory");
     b->size = size;
@@ -482,6 +504,7 @@ static void vk_destroy_buffer(vk_buffer* b)
     if (b->ptr) pvkUnmapMemory(s_vk.device, b->mem);
     if (b->buf) pvkDestroyBuffer(s_vk.device, b->buf, NULL);
     if (b->mem) pvkFreeMemory(s_vk.device, b->mem, NULL);
+    s_vk.allocated -= b->allocation;
     memset(b, 0, sizeof *b);
 }
 
@@ -1574,17 +1597,16 @@ static void vk_cb_draw_indexed(void* ud, u32 primitive, u32 offset, u32 count)
 /* ---------------------------------------------------------------------------
  * Clear and present
  * -------------------------------------------------------------------------*/
-static void vk_cb_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
+static int vk_clear(u32 flags, u32 color, float depth)
 {
-    (void)ud; (void)stencil;                       /* no stencil buffer yet */
     s_vk.clear_argb = color;
     /* CLEAR_SURFACE bits: 0x01 depth, 0x02 stencil, 0xF0 the colour channels
      * (all or nothing, as in the null backend). */
     const int do_color = (flags & 0xF0u) != 0;
     const int do_depth = (flags & 0x01u) != 0;
-    if (!s_vk.device || (!do_color && !do_depth)) return;
+    if (!s_vk.device || (!do_color && !do_depth)) return -1;
 
-    if (vk_begin()) return;
+    if (vk_begin()) return -1;
     if (do_color) {
         VkClearColorValue v;
         v.float32[0] = (float)((color >> 16) & 0xFFu) / 255.0f;   /* R */
@@ -1601,7 +1623,13 @@ static void vk_cb_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
         vk_barrier_image(s_vk.depth.img, s_vk.depth_aspect, VK_IMAGE_LAYOUT_GENERAL);
         pvkCmdClearDepthStencilImage(s_vk.cmd, s_vk.depth.img, VK_IMAGE_LAYOUT_GENERAL, &d, 1, &r);
     }
-    vk_submit_and_wait();
+    return vk_submit_and_wait();
+}
+
+static void vk_cb_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
+{
+    (void)ud; (void)stencil;
+    vk_clear(flags, color, depth);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1648,6 +1676,15 @@ static void vk_window_drop(const char* why)
 
 static void vk_window_open(const char* title)
 {
+#ifdef __ANDROID__
+    if (s_vk.android_window) {
+        s_vk.inst_exts[0] = VK_KHR_SURFACE_EXTENSION_NAME;
+        s_vk.inst_exts[1] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+        s_vk.inst_ext_count = 2;
+        s_vk.windowed = 1;
+        return;
+    }
+#endif
     if (!vk_env_on("PS3RECOMP_VK_WINDOW")) return;
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         VK_LOG("window disabled, continuing headless: SDL video init failed: %s\n", SDL_GetError());
@@ -1717,6 +1754,13 @@ static int vk_create_swapchain(void)
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == 0xFFFFFFFFu) {
         int w = 0, hh = 0;
+#ifdef __ANDROID__
+        if (s_vk.android_window) {
+            w = ANativeWindow_getWidth(s_vk.android_window);
+            hh = ANativeWindow_getHeight(s_vk.android_window);
+            if (w <= 0 || hh <= 0) return -1;
+        } else
+#endif
         SDL_Vulkan_GetDrawableSize(s_vk.window, &w, &hh);
         ext.width = (u32)w; ext.height = (u32)hh;
         if (ext.width  < caps.minImageExtent.width)  ext.width  = caps.minImageExtent.width;
@@ -1783,19 +1827,22 @@ static void vk_swapchain_lost(void)
 }
 
 /* Blit the offscreen target into the next swapchain image and present it. */
-static void vk_present_window(void)
+/* 1 queued for presentation, 0 retry, -1 terminal failure. */
+static int vk_present_window(void)
 {
-    if (!s_vk.windowed || !s_vk.swapchain) return;
+    if (!s_vk.windowed || !s_vk.swapchain) return -1;
 
     u32 idx = 0;
-    VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, UINT64_MAX,
+    VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, 50000000,
                                         s_vk.sem_acquire, VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return; }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return s_vk.windowed ? 0 : -1; }
+    if (r == VK_TIMEOUT || r == VK_NOT_READY) return 0;
+    const int suboptimal = r == VK_SUBOPTIMAL_KHR;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
-        VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); return;
+        VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); return -1;
     }
 
-    if (vk_begin()) return;
+    if (vk_begin()) return -1;
     vk_barrier_image(s_vk.color.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
     VkImageMemoryBarrier b = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1822,7 +1869,7 @@ static void vk_present_window(void)
     b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                           0, 0, NULL, 0, NULL, 1, &b);
-    if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { VK_LOG("vkEndCommandBuffer failed\n"); return; }
+    if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { VK_LOG("vkEndCommandBuffer failed\n"); return -1; }
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = {
@@ -1832,11 +1879,12 @@ static void vk_present_window(void)
         .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd,
         .signalSemaphoreCount = 1, .pSignalSemaphores = &s_vk.sc_done[idx],
     };
-    pvkResetFences(s_vk.device, 1, &s_vk.fence);
+    if (pvkResetFences(s_vk.device, 1, &s_vk.fence) != VK_SUCCESS) return -1;
     if (pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence) != VK_SUCCESS) {
-        VK_LOG("vkQueueSubmit (window) failed\n"); return;
+        VK_LOG("vkQueueSubmit (window) failed\n"); return -1;
     }
-    pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX);
+    if (pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+        return -1;
 
     VkPresentInfoKHR pi = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -1844,8 +1892,16 @@ static void vk_present_window(void)
         .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
     };
     r = pvkQueuePresentKHR(s_vk.queue, &pi);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
-    else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR ||
+        (r == VK_SUCCESS && suboptimal)) {
+        vk_swapchain_lost();
+        return s_vk.windowed ? 0 : -1;
+    }
+    if (r != VK_SUCCESS) {
+        VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+        return -1;
+    }
+    return 1;
 }
 
 static void vk_dump_ppm(const unsigned char* rgba)
@@ -1889,7 +1945,7 @@ static void vk_cb_present(void* ud, u32 buffer_id)
     s_g.last_draws = s_g.draws;
     s_g.draws = 0;
     if (s_vk.dump_path && (s_vk.presented % s_vk.dump_every) == 0) vk_dump_ppm(px);
-    vk_present_window();
+    if (s_vk.windowed && vk_present_window() < 0) vk_window_drop("presentation failed");
 }
 
 /* ---------------------------------------------------------------------------
@@ -2311,8 +2367,10 @@ static u32 vk_eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
         vk_find_memory_type(req.memoryTypeBits, 0, &type)) goto fail;
     VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                  .allocationSize = req.size, .memoryTypeIndex = type };
-    if (pvkAllocateMemory(s_vk.device, &mai, NULL, &o->im.mem) != VK_SUCCESS ||
-        pvkBindImageMemory(s_vk.device, o->im.img, o->im.mem, 0) != VK_SUCCESS ||
+    if (pvkAllocateMemory(s_vk.device, &mai, NULL, &o->im.mem) != VK_SUCCESS) goto fail;
+    o->im.allocation = req.size;
+    s_vk.allocated += req.size;
+    if (pvkBindImageMemory(s_vk.device, o->im.img, o->im.mem, 0) != VK_SUCCESS ||
         vk_eng_make_view(o->im.img, vf, mips, vk_remap(remap, rsx_fmt), cube, &o->im.view))
         goto fail;
     o->kind = VK_ENG_TEXTURE; o->fmt = vf; o->w = w; o->h = h; o->cube = (u8)cube;
@@ -3242,6 +3300,26 @@ static rsx_backend s_vulkan_backend = {
 /* ---------------------------------------------------------------------------
  * Public entry points
  * -------------------------------------------------------------------------*/
+static int vk_create_window_surface(void)
+{
+#ifdef __ANDROID__
+    if (s_vk.android_window) {
+        PFN_vkCreateAndroidSurfaceKHR create = (PFN_vkCreateAndroidSurfaceKHR)
+            pvkGetInstanceProcAddr(s_vk.instance, "vkCreateAndroidSurfaceKHR");
+        if (!create) return -1;
+        VkAndroidSurfaceCreateInfoKHR ci = {
+            .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+            .window = s_vk.android_window,
+        };
+        VK_CHECK(create(s_vk.instance, &ci, NULL, &s_vk.surface), "vkCreateAndroidSurfaceKHR");
+        return 0;
+    }
+#endif
+    if (SDL_Vulkan_CreateSurface(s_vk.window, s_vk.instance, &s_vk.surface)) return 0;
+    VK_LOG("SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
+    return -1;
+}
+
 static int vk_init_all(u32 width, u32 height, const char* title)
 {
     s_vk.width  = width  ? width  : 1280;
@@ -3277,10 +3355,8 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     if (s_vk.windowed) {
         if (vk_load_wsi_instance_functions()) {
             vk_window_drop("the driver has no surface functions");
-        } else if (!SDL_Vulkan_CreateSurface(s_vk.window, s_vk.instance, &s_vk.surface)) {
-            char why[256];
-            snprintf(why, sizeof why, "SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
-            vk_window_drop(why);
+        } else if (vk_create_window_surface()) {
+            vk_window_drop("surface creation failed");
         }
     }
     if (vk_pick_device()) {
@@ -3401,6 +3477,30 @@ int rsx_vulkan_backend_init(u32 width, u32 height, const char* title)
     return 0;
 }
 
+#ifdef __ANDROID__
+int rsx_vulkan_android_init(ANativeWindow* window, PFN_vkGetInstanceProcAddr loader)
+{
+    memset(&s_vk, 0, sizeof s_vk);
+    s_vk.android_window = window;
+    s_vk.android_loader = loader;
+    if (vk_init_all(780, 360, "Ascension Runtime Test") || !s_vk.swapchain) {
+        rsx_vulkan_backend_shutdown();
+        return -1;
+    }
+    return 0;
+}
+
+int rsx_vulkan_android_frame(u32 argb)
+{
+    /* The same RSX colour clear and swapchain blit used by the existing backend.
+     * The preview bypasses CPU readback; pixel fixtures retain their own path. */
+    if (!s_vk.swapchain || vk_clear(0xF0, argb, 1.0f)) return -1;
+    return vk_present_window();
+}
+
+u64 rsx_vulkan_android_allocated(void) { return s_vk.allocated; }
+#endif
+
 void rsx_vulkan_backend_shutdown(void)
 {
     if (rsx_get_backend() == &s_vulkan_backend) rsx_set_backend(NULL);
@@ -3412,7 +3512,7 @@ void rsx_vulkan_backend_shutdown(void)
         const Uint32 end = SDL_GetTicks() + (Uint32)(s_vk.hold_seconds * 1000.0);
         while (s_vk.windowed && !SDL_TICKS_PASSED(SDL_GetTicks(), end)) {
             if (rsx_vulkan_backend_pump_messages() != 0) break;
-            vk_present_window();         /* FIFO: paced by the display */
+            if (vk_present_window() < 0) break; /* FIFO: paced by the display */
         }
     }
     if (s_vk.windowed || s_vk.window) vk_window_drop(NULL);
