@@ -43,7 +43,7 @@ cc="$toolbin/aarch64-linux-android35-clang"
 
 python3 "$here/verify-apk.py" "$toolbin/llvm-readelf" "$libs"
 "${GRADLE:-$here/gradlew}" -p "$here" --no-daemon ":app:assembleDebug" "-PdiagnosticPayload=$payload"
-apk="$out/ascension-runtime-test-arm64-debug.apk"
+apk="$out/Ascension-Runtime-Test-v0.2-arm64.apk"
 install -m 0644 "$here/app/build/outputs/apk/debug/app-debug.apk" "$apk"
 "$sdktools/apksigner" verify --verbose "$apk"
 "$sdktools/zipalign" -c -P 16 4 "$apk"

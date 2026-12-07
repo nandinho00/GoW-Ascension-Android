@@ -31,3 +31,23 @@ jobs:
             ${{ runner.temp }}/ps3kit/arm64-api35-page${{ matrix.pages }}/artifacts/
             !${{ runner.temp }}/ps3kit/arm64-api35-page${{ matrix.pages }}/artifacts/libps3recomp_runtime.a
           if-no-files-found: error
+      - name: Build and verify diagnostic APK
+        if: matrix.pages == 16
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          mkdir -p "$(dirname "$ndk")"
+          if [[ ! -e "$ndk" ]]; then
+            ln -s "$RUNNER_TEMP/ps3kit/downloads/android-ndk-r28c" "$ndk"
+          fi
+          diagnostics/build-apk.sh "$RUNNER_TEMP/diagnostics" "$RUNNER_TEMP/ps3kit/arm64-api35-page16/artifacts"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.pages == 16
+        with:
+          name: Ascension-Runtime-Test-v0.2-arm64
+          path: ${{ runner.temp }}/diagnostics/Ascension-Runtime-Test-v0.2-arm64.apk
+          if-no-files-found: error

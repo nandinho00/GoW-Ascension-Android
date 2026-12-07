@@ -28,6 +28,8 @@
 #include "../win32_backtrace.h"
 #include "../msvc_compat.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -891,25 +893,51 @@ static void test_module_names(void)
     CHECK(GetModuleFileNameA(NULL, narrow, 0) == 0);
 }
 
+/* Android shell and APK runners supply a writable working directory.
+ * Other POSIX hosts keep the conventional /tmp fallback. */
+static const char* fixture_tmpdir(void)
+{
+    const char* path = getenv("TMPDIR");
+    if (path && *path) return path;
+#ifdef __ANDROID__
+    return ".";
+#else
+    return "/tmp";
+#endif
+}
+
+#define CHECK_PATH(condition, path) do { \
+    errno = 0; SetLastError(ERROR_SUCCESS); \
+    int ok = (condition); \
+    int saved_errno = errno; DWORD win_error = GetLastError(); \
+    CHECK(ok); \
+    if (!ok) fprintf(stderr, "  %s: path=%s errno=%d (%s) win32=%lu\n", \
+                     #condition, path, saved_errno, strerror(saved_errno), \
+                     (unsigned long)win_error); \
+} while (0)
+
 /* ---- directories and process information --------------------------------- */
 static void test_directories_and_process(void)
 {
     /* Named for this process: the suites run side by side on a build machine. */
-    char dir[256], deep[512];
-    snprintf(dir, sizeof dir, "/tmp/ps3recomp_compat_%u", (unsigned)GetCurrentProcessId());
+    char dir[PATH_MAX], deep[PATH_MAX + sizeof "/absent/leaf"];
+    int length = snprintf(dir, sizeof dir, "%s/ps3recomp_compat_%u",
+                          fixture_tmpdir(), (unsigned)GetCurrentProcessId());
+    CHECK(length >= 0 && (size_t)length < sizeof dir);
+    if (length < 0 || (size_t)length >= sizeof dir) return;
     rmdir(dir);                                       /* a previous run's, if any */
 
-    CHECK(CreateDirectoryA(dir, NULL));
+    CHECK_PATH(CreateDirectoryA(dir, NULL), dir);
     struct _stat st;
-    CHECK(_stat(dir, &st) == 0 && (st.st_mode & _S_IFDIR));
-    CHECK(!CreateDirectoryA(dir, NULL) && GetLastError() == ERROR_ALREADY_EXISTS);
+    CHECK_PATH(_stat(dir, &st) == 0 && (st.st_mode & _S_IFDIR), dir);
+    CHECK_PATH(!CreateDirectoryA(dir, NULL) && GetLastError() == ERROR_ALREADY_EXISTS, dir);
 
     snprintf(deep, sizeof deep, "%s/absent/leaf", dir);
-    CHECK(!CreateDirectoryA(deep, NULL) && GetLastError() == ERROR_PATH_NOT_FOUND);
+    CHECK_PATH(!CreateDirectoryA(deep, NULL) && GetLastError() == ERROR_PATH_NOT_FOUND, deep);
     CHECK(!CreateDirectoryA("/dev/null/leaf", NULL) &&
           GetLastError() == ERROR_PATH_NOT_FOUND);     /* a component is not a directory */
     CHECK(!CreateDirectoryA(NULL, NULL) && GetLastError() == ERROR_INVALID_PARAMETER);
-    CHECK(rmdir(dir) == 0);
+    CHECK_PATH(rmdir(dir) == 0, dir);
 
     /* Accepted and ignored: no POSIX host has an EcoQoS to opt out of. */
     PROCESS_POWER_THROTTLING_STATE pt;
@@ -977,14 +1005,17 @@ static void test_msvc_compat(void)
 /* GetFileAttributesA: existence and directory-ness, through stat(). */
 static void test_file_attributes(void)
 {
-    char path[] = "/tmp/ps3recomp_w32attrXXXXXX";
-    const int fd = mkstemp(path);
-    CHECK(fd >= 0);
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof path, "%s/ps3recomp_w32attrXXXXXX", fixture_tmpdir());
+    CHECK(length >= 0 && (size_t)length < sizeof path);
+    if (length < 0 || (size_t)length >= sizeof path) return;
+    int fd;
+    CHECK_PATH((fd = mkstemp(path)) >= 0, path);
     if (fd >= 0) close(fd);
-    CHECK(GetFileAttributesA(path) == FILE_ATTRIBUTE_NORMAL);
-    CHECK(GetFileAttributesA("/tmp") == FILE_ATTRIBUTE_DIRECTORY);
+    CHECK_PATH(GetFileAttributesA(path) == FILE_ATTRIBUTE_NORMAL, path);
+    CHECK_PATH(GetFileAttributesA(fixture_tmpdir()) == FILE_ATTRIBUTE_DIRECTORY, fixture_tmpdir());
     unlink(path);
-    CHECK(GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES);
+    CHECK_PATH(GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES, path);
     CHECK(GetFileAttributesA(NULL) == INVALID_FILE_ATTRIBUTES);
 }
 

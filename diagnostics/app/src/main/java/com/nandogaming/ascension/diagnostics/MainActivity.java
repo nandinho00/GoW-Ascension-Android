@@ -289,8 +289,10 @@ public final class MainActivity extends Activity {
             }
             synchronized (processLock) {
                 if (closed) return Status.ERRO;
-                process = new ProcessBuilder(command).directory(temp.toFile())
-                    .redirectErrorStream(true).start();
+                ProcessBuilder builder = new ProcessBuilder(command).directory(temp.toFile())
+                    .redirectErrorStream(true);
+                builder.environment().put("TMPDIR", temp.toAbsolutePath().toString());
+                process = builder.start();
                 runningProcess = process;
             }
             Process supervised = process;

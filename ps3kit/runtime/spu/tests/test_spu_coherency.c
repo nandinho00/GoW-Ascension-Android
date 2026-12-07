@@ -411,7 +411,11 @@ static void test_many_contexts(void)
     }
     spu_reset(&g_spu_a, 0);
     spu_getllar(&g_spu_a, LINE_A);
+    /* Simulate thread-exit cleanup using heap objects so the test can
+     * inspect the registry before freeing them. The warnings are intentional. */
     spu_coh_forget_range((uintptr_t)range, (uintptr_t)(range + 3));
+    for (unsigned i = 0; i < 3; ++i)
+        CHECK(spu_coh_find(&range[i]) == NULL);
     free(range);
     g_wakes = 0;
     vm_write32(LINE_A, vm_read32(LINE_A));
