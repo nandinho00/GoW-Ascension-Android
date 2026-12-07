@@ -2,7 +2,7 @@
 
 GoW-Ascension-Android is an experimental native Android ARM64 port of *God of War: Ascension*, based on BilalReloaded's [GoW-Ascension-Recomp](https://github.com/bc160201983/GoW-Ascension-Recomp) Windows port.
 
-**Status: under development.** The project is at the technical audit and planning stage. Android device compatibility, gameplay, and performance are unverified.
+**Status: under development.** Current work focuses on Linux runtime portability and synthetic tests as preparation for Android cross-compilation. Android device compatibility, gameplay, and performance are unverified.
 
 ## Android development goals
 
@@ -11,7 +11,7 @@ GoW-Ascension-Android is an experimental native Android ARM64 port of *God of Wa
 - **Snapdragon and Adreno first.** The initial validation target is the POCO F5 with Snapdragon 7+ Gen 2 and Adreno 725 on Android 15 and 16.
 - **Driver support.** Validate Qualcomm's proprietary Vulkan driver first. Evaluate Mesa Turnip as an optional driver once Android loader integration and device testing are in place.
 
-Android development takes place on `android-arm64`. See the [technical audit](docs/ANDROID_PORT_AUDIT.md), [roadmap](docs/ANDROID_PORT_ROADMAP.md), and [Vulkan backend plan](docs/VULKAN_BACKEND_PLAN.md). These documents are in Brazilian Portuguese.
+Android development takes place on `android-arm64`. See the [technical audit](docs/ANDROID_PORT_AUDIT.md), [roadmap](docs/ANDROID_PORT_ROADMAP.md), [Vulkan backend plan](docs/VULKAN_BACKEND_PLAN.md), and [Phase 2 portability report](docs/PHASE_2_REPORT.md). These documents are in Brazilian Portuguese.
 
 ## Upstream Windows port
 
