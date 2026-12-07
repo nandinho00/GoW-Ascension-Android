@@ -1,0 +1,19 @@
+# Plano do backend Vulkan para Adreno 725
+
+## Ponto de partida
+
+Mantenha `ps3kit/libs/video/rsx_live_draw.c` e `rsx_draw_engine.c` como interpretação RSX compartilhada. Compare operações equivalentes com `rsx_d3d12_backend.c` e `rsx_d3d12_shaders.h` antes de alterar semântica. O backend atual já implementa apresentação, MRT, stencil, texturas e readbacks em `rsx_vulkan_backend.c`. Exemplos incluem `vk_eng_pipeline_create`, `vk_eng_variant`, `vk_eng_draw`, `vk_eng_readback` e `vk_eng_depth_snapshot`. Use esses pontos para instrumentar o custo e ampliar cobertura.
+
+Os decompiladores `rsx_vp_decompiler.c` e `rsx_fp_decompiler.c` geram HLSL. `rsx_shader_spirv.cpp` conecta glslang ao caminho Vulkan por `vk_eng_translate`. O `CMakeLists.txt` de `ps3kit` habilita o backend com `PS3RECOMP_RSX_VULKAN` e documenta `PS3RECOMP_VK_GUEST_PROGRAMS=1`. Sem glslang, os shaders fallback em `ps3kit/libs/video/vulkan/` cobrem validação básica. Para paridade, fixe glslang ARM64, valide SPIR-V em CI e capture os erros de tradução por hash e estágio. SPIRV-Cross atende o caminho MSL existente.
+
+## Entrega incremental
+
+1. **Conformidade fora da tela.** Compile Vulkan em Linux e use lavapipe com fixtures sintéticas. Cubra pixels e readback, MRT, stencil, depth bounds ausente, Z16, máscara de escrita, cubemap, swizzle, viewport, scissor e feedback entre alvos. Use `ps3kit/runtime/host/host_posix.c`, `ps3kit/tests/gcm_reports/`, `ps3kit/libs/video/tests/test_rsx_draw_engine.c` e `test_live_draw_*.c` como pontos de partida. Declare tolerância de formato e rasterização por teste.
+2. **Superfície Android.** Valide o caminho SDL2 em `vk_init_all`, que chama `SDL_Vulkan_GetInstanceExtensions` e `SDL_Vulkan_CreateSurface`. Comprove `VK_KHR_android_surface` e `VK_KHR_swapchain`. Se o shell Android criar a janela, use `vkCreateAndroidSurfaceKHR` com `ANativeWindow` e um contrato explícito de aquisição e liberação. Exercite carregar, pausar, retomar, redimensionar e recriar a swapchain depois de `OUT_OF_DATE` e `SURFACE_LOST`.
+3. **Drivers.** Use primeiro o loader do Android com o driver Qualcomm. Detecte formatos, limites, extensões, queues, depth bounds e modos de apresentação. Trate Turnip como variante opcional mediante integração de loader Android e verificação da compatibilidade/licença do pacote. Registre driver, API e UUID. Use cache de pipeline específico do dispositivo e do driver. Em aparelho sem root, valide o seletor em um APK de teste antes de prometer suporte.
+4. **Perfil de GPU móvel.** Meça `vk_eng_readback`, `vk_eng_depth_readback`, uploads, criação de pipeline e o custo de waits em `rsx_vulkan_backend.c`. Preserve pontos de visibilidade RSX. Agrupe draws compatíveis e use load/store adequados por attachment, resolves na GPU e staging em anel com fences por recurso. Reduza readbacks síncronos e `vkDeviceWaitIdle` no caminho quente. Avalie render passes/subpasses ou dynamic rendering com medição no Adreno. Memória transiente e descarte só se o conteúdo estiver morto.
+5. **Orçamento.** Renderize inicialmente em 780×360 e escale na apresentação. Limite frames em voo para controle de latência e memória. Registre GPU timestamps, cache miss, alocações, bytes de upload/readback, draws e frame pacing. Use orçamento de memória por tipo de heap quando disponível, junto de PSS Android. Ajuste upload, formato de textura e pipeline cache com testes de qualidade. Mantenha gameplay e timing em velocidade integral.
+
+## Saída verificável
+
+A versão de teste deve executar a mesma cena sintética em lavapipe e no Snapdragon, salvar resultados de leitura e registrar zero erros das validation layers nas fixtures. No aparelho, execute 20 ciclos de pausa/retomada e recriação de superfície. Compare capturas de referência privadas sem publicar material do jogo. A aprovação de performance usa os mesmos trajetos e as métricas do [roteiro](ANDROID_PORT_ROADMAP.md).
