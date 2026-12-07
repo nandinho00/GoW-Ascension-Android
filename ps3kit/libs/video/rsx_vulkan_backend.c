@@ -42,6 +42,8 @@
 
 #ifdef __ANDROID__
 #include <android/native_window.h>
+#include <stdarg.h>
+#include <unistd.h>
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
 #define VK_NO_PROTOTYPES
@@ -205,6 +207,8 @@ typedef struct vk_state {
     SDL_Window*      window;
 #ifdef __ANDROID__
     PFN_vkGetInstanceProcAddr android_loader;
+    int              first_present_traced, acquire_wait_traced;
+    VkFilter         android_blit_filter;
     ANativeWindow*   android_window; /* borrowed from the Activity's render worker */
 #endif
     VkDeviceSize     allocated;
@@ -229,7 +233,38 @@ typedef struct vk_state {
 
 static vk_state s_vk;
 
-#define VK_LOG(...)  fprintf(stderr, "[RSX vulkan] " __VA_ARGS__)
+#ifdef __ANDROID__
+/* Borrowed fd; written only by the presentation worker. write() bypasses stdio
+ * buffering so the last checkpoint survives process death. */
+static int vk_trace_fd = -1;
+
+void rsx_vulkan_android_set_trace_fd(int fd) { vk_trace_fd = fd; }
+
+static void vk_log(const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    if (vk_trace_fd >= 0) {
+        char line[1024];
+        int size = vsnprintf(line, sizeof line, format, args);
+        if (size > 0) {
+            size_t len = (size_t)size < sizeof line ? (size_t)size : sizeof line - 1;
+            (void)write(vk_trace_fd, line, len);
+        }
+    } else {
+        fputs("[RSX vulkan] ", stderr);
+        vfprintf(stderr, format, args);
+    }
+    va_end(args);
+}
+#define VK_LOG(...) vk_log(__VA_ARGS__)
+#define VK_STEP(...) do { if (vk_trace_fd >= 0) VK_LOG(__VA_ARGS__); } while (0)
+#define VK_FIRST_PRESENT(...) do { if (!s_vk.first_present_traced) VK_STEP(__VA_ARGS__); } while (0)
+#else
+#define VK_LOG(...) fprintf(stderr, "[RSX vulkan] " __VA_ARGS__)
+#define VK_STEP(...) ((void)0)
+#define VK_FIRST_PRESENT(...) ((void)0)
+#endif
 #define VK_CHECK(call, what)                                               \
     do { VkResult r_ = (call);                                             \
          if (r_ != VK_SUCCESS) {                                           \
@@ -1719,13 +1754,18 @@ static void vk_window_open(const char* title)
 
 static int vk_create_swapchain(void)
 {
+    VK_STEP("swapchain: querying surface capabilities\n");
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_vk.phys, s_vk.surface, &caps),
              "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    VK_STEP("surface: extent=%ux%u images=%u..%u usage=0x%x alpha=0x%x transform=0x%x\n",
+            caps.currentExtent.width, caps.currentExtent.height, caps.minImageCount, caps.maxImageCount,
+            caps.supportedUsageFlags, caps.supportedCompositeAlpha, caps.currentTransform);
     if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         VK_LOG("swapchain images cannot be blit destinations\n"); return -1;
     }
 
+    VK_STEP("surface: querying formats\n");
     u32 nf = 0;
     VK_CHECK(pvkGetPhysicalDeviceSurfaceFormatsKHR(s_vk.phys, s_vk.surface, &nf, NULL),
              "vkGetPhysicalDeviceSurfaceFormatsKHR");
@@ -1734,6 +1774,8 @@ static int vk_create_swapchain(void)
     VkSurfaceFormatKHR fmts[64];
     VK_CHECK(pvkGetPhysicalDeviceSurfaceFormatsKHR(s_vk.phys, s_vk.surface, &nf, fmts),
              "vkGetPhysicalDeviceSurfaceFormatsKHR");
+    for (u32 i = 0; i < nf; i++)
+        VK_STEP("surface format: format=%d colorspace=%d\n", (int)fmts[i].format, (int)fmts[i].colorSpace);
     /* UNORM, not SRGB: the offscreen target holds the guest's values as-is. */
     VkSurfaceFormatKHR fmt = fmts[0];
     if (nf == 1 && fmts[0].format == VK_FORMAT_UNDEFINED) {
@@ -1750,6 +1792,21 @@ static int vk_create_swapchain(void)
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
         VK_LOG("swapchain format %d cannot be a blit destination\n", (int)fmt.format); return -1;
     }
+
+#ifdef __ANDROID__
+    if (s_vk.android_window) {
+        VkFormatProperties source;
+        pvkGetPhysicalDeviceFormatProperties(s_vk.phys, VK_FORMAT_R8G8B8A8_UNORM, &source);
+        VK_STEP("blit format features: source=0x%x destination=0x%x\n",
+                source.optimalTilingFeatures, fp.optimalTilingFeatures);
+        if (!(source.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) {
+            VK_LOG("RSX colour target lacks BLIT_SRC\n"); return -1;
+        }
+        s_vk.android_blit_filter = source.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
+            ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        VK_STEP("blit filter: %d\n", (int)s_vk.android_blit_filter);
+    }
+#endif
 
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == 0xFFFFFFFFu) {
@@ -1793,12 +1850,15 @@ static int vk_create_swapchain(void)
         .presentMode = VK_PRESENT_MODE_FIFO_KHR,   /* the one mode every driver has */
         .clipped = VK_TRUE, .oldSwapchain = old,
     };
+    VK_STEP("vkCreateSwapchainKHR: begin %ux%u count=%u format=%d colorspace=%d FIFO alpha=0x%x\n",
+            ext.width, ext.height, count, (int)fmt.format, (int)fmt.colorSpace, alpha);
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     VkResult r = pvkCreateSwapchainKHR(s_vk.device, &sci, NULL, &sc);
     if (old) pvkDestroySwapchainKHR(s_vk.device, old, NULL);
     s_vk.swapchain = VK_NULL_HANDLE;
     if (r != VK_SUCCESS) { VK_LOG("vkCreateSwapchainKHR failed (VkResult %d)\n", (int)r); return -1; }
     s_vk.swapchain = sc;
+    VK_STEP("vkCreateSwapchainKHR: OK; querying images\n");
 
     u32 n = 0;
     VK_CHECK(pvkGetSwapchainImagesKHR(s_vk.device, sc, &n, NULL), "vkGetSwapchainImagesKHR");
@@ -1811,6 +1871,7 @@ static int vk_create_swapchain(void)
             s_vk.sc_done[i] = VK_NULL_HANDLE;
         }
     VkSemaphoreCreateInfo semi = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    VK_STEP("swapchain: creating %u per-image semaphores\n", n);
     for (u32 i = 0; i < n; i++)
         VK_CHECK(pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sc_done[i]), "vkCreateSemaphore");
 
@@ -1833,15 +1894,27 @@ static int vk_present_window(void)
     if (!s_vk.windowed || !s_vk.swapchain) return -1;
 
     u32 idx = 0;
+#ifdef __ANDROID__
+    if (!s_vk.acquire_wait_traced) VK_FIRST_PRESENT("vkAcquireNextImageKHR: begin\n");
+#endif
     VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, 50000000,
                                         s_vk.sem_acquire, VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return s_vk.windowed ? 0 : -1; }
-    if (r == VK_TIMEOUT || r == VK_NOT_READY) return 0;
+    if (r == VK_TIMEOUT || r == VK_NOT_READY) {
+#ifdef __ANDROID__
+        if (!s_vk.acquire_wait_traced)
+            VK_FIRST_PRESENT("vkAcquireNextImageKHR: VkResult %d, retrying\n", (int)r);
+        s_vk.acquire_wait_traced = 1;
+#endif
+        return 0;
+    }
     const int suboptimal = r == VK_SUBOPTIMAL_KHR;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); return -1;
     }
 
+    if (idx >= s_vk.sc_count) { VK_LOG("invalid swapchain image index %u\n", idx); return -1; }
+    VK_FIRST_PRESENT("vkAcquireNextImageKHR: VkResult %d index=%u; recording blit\n", (int)r, idx);
     if (vk_begin()) return -1;
     vk_barrier_image(s_vk.color.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
     VkImageMemoryBarrier b = {
@@ -1860,9 +1933,12 @@ static int vk_present_window(void)
         .dstOffsets = { { 0, 0, 0 },
                         { (int32_t)s_vk.sc_extent.width, (int32_t)s_vk.sc_extent.height, 1 } },
     };
+    VkFilter filter = VK_FILTER_LINEAR;
+#ifdef __ANDROID__
+    if (s_vk.android_window) filter = s_vk.android_blit_filter;
+#endif
     pvkCmdBlitImage(s_vk.cmd, s_vk.color.img, VK_IMAGE_LAYOUT_GENERAL,
-                    s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    1, &blit, VK_FILTER_LINEAR);
+                    s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, filter);
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     b.dstAccessMask = 0;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -1879,19 +1955,23 @@ static int vk_present_window(void)
         .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd,
         .signalSemaphoreCount = 1, .pSignalSemaphores = &s_vk.sc_done[idx],
     };
-    if (pvkResetFences(s_vk.device, 1, &s_vk.fence) != VK_SUCCESS) return -1;
-    if (pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence) != VK_SUCCESS) {
-        VK_LOG("vkQueueSubmit (window) failed\n"); return -1;
-    }
-    if (pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
-        return -1;
+    VK_FIRST_PRESENT("presentation: reset fence and submit blit\n");
+    VK_CHECK(pvkResetFences(s_vk.device, 1, &s_vk.fence), "vkResetFences (window)");
+    VK_CHECK(pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence), "vkQueueSubmit (window)");
+    VK_FIRST_PRESENT("presentation: wait for blit fence\n");
+    VK_CHECK(pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences (window)");
 
     VkPresentInfoKHR pi = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .waitSemaphoreCount = 1, .pWaitSemaphores = &s_vk.sc_done[idx],
         .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
     };
+    VK_FIRST_PRESENT("vkQueuePresentKHR: begin\n");
     r = pvkQueuePresentKHR(s_vk.queue, &pi);
+    VK_FIRST_PRESENT("vkQueuePresentKHR: VkResult %d\n", (int)r);
+#ifdef __ANDROID__
+    s_vk.first_present_traced = 1;
+#endif
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR ||
         (r == VK_SUCCESS && suboptimal)) {
         vk_swapchain_lost();
@@ -3306,12 +3386,14 @@ static int vk_create_window_surface(void)
     if (s_vk.android_window) {
         PFN_vkCreateAndroidSurfaceKHR create = (PFN_vkCreateAndroidSurfaceKHR)
             pvkGetInstanceProcAddr(s_vk.instance, "vkCreateAndroidSurfaceKHR");
-        if (!create) return -1;
+        if (!create) { VK_LOG("vkCreateAndroidSurfaceKHR unavailable\n"); return -1; }
         VkAndroidSurfaceCreateInfoKHR ci = {
             .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
             .window = s_vk.android_window,
         };
+        VK_STEP("vkCreateAndroidSurfaceKHR: begin\n");
         VK_CHECK(create(s_vk.instance, &ci, NULL, &s_vk.surface), "vkCreateAndroidSurfaceKHR");
+        VK_STEP("vkCreateAndroidSurfaceKHR: OK\n");
         return 0;
     }
 #endif
@@ -3332,7 +3414,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
       s_vk.dump_every = (e && atoi(e) > 0) ? (u32)atoi(e) : 1; }
 
     vk_window_open(title);           /* no-op unless PS3RECOMP_VK_WINDOW is set */
+    VK_STEP("loader: opening Vulkan\n");
     if (vk_load_library()) return -1;
+    VK_STEP("loader: ready\n");
 
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                               .pApplicationName = "ps3recomp", .pEngineName = "ps3recomp RSX",
@@ -3343,7 +3427,16 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         ci.enabledExtensionCount   = s_vk.inst_ext_count;
         ci.ppEnabledExtensionNames = s_vk.inst_exts;
     }
+    for (u32 i = 0; i < ci.enabledExtensionCount; i++)
+        VK_STEP("instance extension requested: %s\n", ci.ppEnabledExtensionNames[i]);
+    VK_STEP("vkCreateInstance: begin (API 1.0)\n");
     VkResult ir = pvkCreateInstance(&ci, NULL, &s_vk.instance);
+#ifdef __ANDROID__
+    if (ir != VK_SUCCESS && s_vk.android_window) {
+        VK_LOG("vkCreateInstance (Android WSI): VkResult %d\n", (int)ir);
+        return -1;
+    }
+#endif
     if (ir != VK_SUCCESS && s_vk.windowed) {
         vk_window_drop("vkCreateInstance with the surface extensions failed");
         ci.enabledExtensionCount = 0;
@@ -3351,6 +3444,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         ir = pvkCreateInstance(&ci, NULL, &s_vk.instance);
     }
     if (ir != VK_SUCCESS) { VK_LOG("vkCreateInstance failed (VkResult %d)\n", (int)ir); return -1; }
+    VK_STEP("vkCreateInstance: OK; resolving instance functions\n");
     if (vk_load_instance_functions()) return -1;
     if (s_vk.windowed) {
         if (vk_load_wsi_instance_functions()) {
@@ -3359,7 +3453,14 @@ static int vk_init_all(u32 width, u32 height, const char* title)
             vk_window_drop("surface creation failed");
         }
     }
+#ifdef __ANDROID__
+    if (s_vk.android_window && !s_vk.surface) return -1;
+#endif
+    VK_STEP("physical device: enumerate, check graphics/present queues and VK_KHR_swapchain\n");
     if (vk_pick_device()) {
+#ifdef __ANDROID__
+        if (s_vk.android_window) return -1;
+#endif
         if (!s_vk.windowed) return -1;
         vk_window_drop("no device can present to the window");
         if (vk_pick_device()) return -1;
@@ -3390,11 +3491,17 @@ static int vk_init_all(u32 width, u32 height, const char* title)
                                .enabledExtensionCount = s_vk.windowed ? 1u : 0u,
                                .ppEnabledExtensionNames = s_vk.windowed ? dev_exts : NULL,
                                .pEnabledFeatures = &want };
+    VK_STEP("vkCreateDevice: begin\n");
     VK_CHECK(pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device), "vkCreateDevice");
+    VK_STEP("vkCreateDevice: OK; resolving device functions\n");
     if (vk_load_device_functions()) return -1;
     if (s_vk.windowed && vk_load_wsi_device_functions())
         vk_window_drop("the driver has no swapchain functions");
+#ifdef __ANDROID__
+    if (s_vk.android_window && !s_vk.windowed) return -1;
+#endif
     pvkGetDeviceQueue(s_vk.device, s_vk.queue_family, 0, &s_vk.queue);
+    VK_STEP("queue ready; creating command pool, command buffer and fence\n");
 
     VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                     .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
@@ -3408,6 +3515,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     VK_CHECK(pvkCreateFence(s_vk.device, &fci, NULL, &s_vk.fence), "vkCreateFence");
 
+    VK_STEP("command resources ready; creating RSX colour/depth targets and pipelines\n");
     if (vk_pick_depth_format()) return -1;
     if (vk_create_image(&s_vk.color, VK_FORMAT_R8G8B8A8_UNORM, s_vk.width, s_vk.height,
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -3438,12 +3546,16 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     VkImageSubresourceRange dr = { s_vk.depth_aspect, 0, 1, 0, 1 };
     pvkCmdClearColorImage(s_vk.cmd, s_vk.color.img, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &cr);
     pvkCmdClearDepthStencilImage(s_vk.cmd, s_vk.depth.img, VK_IMAGE_LAYOUT_GENERAL, &far_plane, 1, &dr);
+    VK_STEP("initial RSX clear: submit and wait fence\n");
     if (vk_submit_and_wait()) return -1;
+    VK_STEP("initial RSX clear: fence signaled\n");
 
     if (s_vk.windowed) {
         VkSemaphoreCreateInfo semi = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        if (pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sem_acquire) != VK_SUCCESS ||
-            vk_create_swapchain())
+        VK_STEP("creating acquire semaphore\n");
+        VkResult sem_result = pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sem_acquire);
+        if (sem_result != VK_SUCCESS) VK_LOG("acquire semaphore: VkResult %d\n", (int)sem_result);
+        if (sem_result != VK_SUCCESS || vk_create_swapchain())
             vk_window_drop("the swapchain could not be created");
     }
     return 0;
@@ -3515,6 +3627,7 @@ void rsx_vulkan_backend_shutdown(void)
             if (vk_present_window() < 0) break; /* FIFO: paced by the display */
         }
     }
+    VK_STEP("Vulkan shutdown: begin\n");
     if (s_vk.windowed || s_vk.window) vk_window_drop(NULL);
     if (s_vk.device) {
         if (pvkDeviceWaitIdle) pvkDeviceWaitIdle(s_vk.device);
@@ -3544,6 +3657,7 @@ void rsx_vulkan_backend_shutdown(void)
     if (s_vk.instance && pvkDestroyInstance) pvkDestroyInstance(s_vk.instance, NULL);
     if (s_vk.lib) dlclose(s_vk.lib);
     free(s_vk.cpu_verts);
+    VK_STEP("Vulkan shutdown: complete\n");
     memset(&s_vk, 0, sizeof s_vk);
 }
 

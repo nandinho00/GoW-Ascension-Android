@@ -1,5 +1,6 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
+#include <stdio.h>
 
 #include "rsx_vulkan_backend.h"
 
@@ -10,14 +11,23 @@ uint8_t* vm_base;
 
 JNIEXPORT jboolean JNICALL
 Java_com_nandogaming_ascension_diagnostics_PresentationActivity_open(
-    JNIEnv* env, jclass type, jobject surface)
+    JNIEnv* env, jclass type, jobject surface, jint trace_fd)
 {
     (void)type;
+    rsx_vulkan_android_set_trace_fd(trace_fd);
+    dprintf(trace_fd, "ANativeWindow_fromSurface: begin\n");
     window = ANativeWindow_fromSurface(env, surface);
-    if (!window) return JNI_FALSE;
+    if (!window) {
+        dprintf(trace_fd, "ANativeWindow_fromSurface: null\n");
+        rsx_vulkan_android_set_trace_fd(-1);
+        return JNI_FALSE;
+    }
+    dprintf(trace_fd, "ANativeWindow: %dx%d format=%d\n", ANativeWindow_getWidth(window),
+            ANativeWindow_getHeight(window), ANativeWindow_getFormat(window));
     if (!rsx_vulkan_android_init(window, NULL)) return JNI_TRUE;
     ANativeWindow_release(window);
     window = NULL;
+    rsx_vulkan_android_set_trace_fd(-1);
     return JNI_FALSE;
 }
 
@@ -46,4 +56,5 @@ Java_com_nandogaming_ascension_diagnostics_PresentationActivity_close(
     rsx_vulkan_backend_shutdown();
     ANativeWindow_release(window);
     window = NULL;
+    rsx_vulkan_android_set_trace_fd(-1);
 }

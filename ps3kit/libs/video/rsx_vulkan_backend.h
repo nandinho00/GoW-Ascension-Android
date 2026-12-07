@@ -70,6 +70,8 @@ int  rsx_vulkan_backend_init(u32 width, u32 height, const char* title);
 
 #ifdef __ANDROID__
 struct ANativeWindow;
+/* Borrow an append-only diagnostic fd until reset to -1. */
+void rsx_vulkan_android_set_trace_fd(int fd);
 /* A supplied loader is borrowed through shutdown. NULL selects the system loader. */
 int rsx_vulkan_android_init(struct ANativeWindow* window, PFN_vkGetInstanceProcAddr loader);
 int rsx_vulkan_android_frame(u32 argb);

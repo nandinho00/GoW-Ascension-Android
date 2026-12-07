@@ -46,3 +46,17 @@ diagnostics/build-apk.sh "$PWD/out/diagnostics" "$PWD/out/native/arm64-api35-pag
 A compilação cruzada usou ARM64-v8a, NDK r28c e API 35. O APK foi verificado com assinatura v2, `zipalign -P 16`, e 14 componentes ELF AArch64 alinhados a 16 KiB. A cópia local tem SHA-256 `548113db4d253f6266e11bb40a8f9a08e2ebd5f39307d75814de2f060127d708`. O GitHub Actions usa sua própria chave de debug. Caso o instalador rejeite a atualização por certificado, exporte o diagnóstico antigo antes de trocar a origem do APK.
 
 A superfície Android, retomada, métricas e exportação ZIP do v0.4 aguardam execução no POCO F5. Também faltam a execução em aparelho com páginas de 16 KiB, a validação Windows desta revisão e o teste de drivers importados.
+
+## Reteste do v0.4 e diagnóstico v0.4.1
+
+Os dois ZIPs enviados pelo usuário passaram na verificação de integridade e registram duas rodadas de runtime com 10/10 PASS e duas rodadas offscreen com 14/14 PASS. Todos os lotes terminaram sem falha, crash, timeout ou caso indisponível. O ZIP de diagnóstico inclui os 14 PNGs. Nenhum dos arquivos traz entradas de WSI. O fechamento imediato ao abrir a apresentação foi observado pelo usuário e ainda precisa ser localizado no aparelho.
+
+O v0.4 carregava a biblioteca JNI no inicializador estático da Activity. O primeiro registro persistente do caminho de sucesso aparecia somente depois de `open` retornar. O intervalo sem evidência incluía o carregamento da biblioteca, a criação da Surface, a obtenção da ANativeWindow, as criações Vulkan e a sincronização inicial.
+
+No v0.4.1, a Activity principal anota a tentativa antes do lançamento. A Activity de apresentação registra a criação da tela e da SurfaceTexture e carrega a biblioteca dentro de um bloco que captura erros Java/JNI. O worker passa ao JNI um descritor em modo append para registrar dimensões e formato da ANativeWindow, loader, criação de instância e extensões, superfície, fila gráfica com suporte de apresentação, formatos e capacidades, swapchain, semáforos, fences e primeira apresentação. As escritas nativas passam diretamente ao arquivo para sobreviver ao encerramento do processo. A telemetria de chamadas por quadro se limita ao início da sessão. Códigos de erro Vulkan continuam registrados se houver falha posterior.
+
+A sessão Android termina com erro explícito se as extensões ou os pontos de entrada WSI faltarem. Antes de gravar o blit, o backend verifica as capacidades dos formatos, usa nearest se linear estiver indisponível e valida o índice adquirido da swapchain. As fixtures offscreen mantêm o fluxo existente.
+
+Ao reabrir o app, a Activity principal consulta o histórico de saída do processo `:presentation` e anexa ao log o motivo, o status, o PID e a descrição fornecidos pelo Android. O ZIP também inclui o tombstone nativo mais recente recuperado, quando o Android oferece o arquivo e ele cabe em 1 MiB. Caso a Activity seja encerrada pelo sistema sem um tombstone, o último marco persistido e os metadados de saída ainda podem ajudar no diagnóstico.
+
+A compilação incremental do v0.4.1 confirmou ARM64/API 35, assinatura APK v2 e alinhamento de 16 KiB nos 14 ELF. O SHA-256 da cópia local é `0cc90e95b97e0ce65b613980cc17a0390c0106933d4efe44b6905e2be1ec7b54`. Para isolar a falha no POCO F5, basta abrir a apresentação uma vez, reabrir o app caso feche e usar **Exportar log e quadros (ZIP)**. O reteste da apresentação e a confirmação da causa ainda dependem dessa execução. As baterias de runtime e offscreen do v0.4 já foram registradas.

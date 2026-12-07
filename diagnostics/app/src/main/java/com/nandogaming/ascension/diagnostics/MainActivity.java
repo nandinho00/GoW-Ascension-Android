@@ -2,6 +2,7 @@ package com.nandogaming.ascension.diagnostics;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -167,7 +168,14 @@ public final class MainActivity extends Activity {
         Button presentation = button("Abrir apresentação Vulkan · 780 × 360");
         buttons.add(presentation);
         column.addView(presentation);
-        presentation.setOnClickListener(view -> startActivity(new Intent(this, PresentationActivity.class)));
+        presentation.setOnClickListener(view -> worker.execute(() -> {
+            try {
+                appendLog("\n" + Instant.now() + " [Vulkan WSI] Solicitando abrir apresentação\n");
+            } catch (IOException error) {
+                post(() -> toast("Falha ao gravar início da apresentação"));
+            }
+            post(() -> startActivity(new Intent(this, PresentationActivity.class)));
+        }));
         column.addView(label("Quadros offscreen com leitura de pixels", 14, MUTED));
         graphicsFrame = new ImageView(this);
         graphicsFrame.setAdjustViewBounds(true);
@@ -569,6 +577,8 @@ public final class MainActivity extends Activity {
                 if (request == EXPORT_DIAGNOSTICS) {
                     try (ZipOutputStream zip = new ZipOutputStream(out)) {
                         zipFile(zip, log, "ascension-runtime-test.txt");
+                        Path trace = getFileStreamPath("presentation-exit-trace.pb").toPath();
+                        if (Files.isRegularFile(trace)) zipFile(zip, trace, "presentation-exit-trace.pb");
                         for (String mode : GRAPHICS) {
                             Path frame = framePath(GRAPHICS_PREFIX + mode);
                             if (Files.isRegularFile(frame)) zipFile(zip, frame, "frames/" + mode + ".png");
@@ -593,6 +603,49 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (buttons.get(0).isEnabled()) enableLogActions(Files.isRegularFile(log));
+        worker.execute(this::recoverPresentationExit);
+    }
+
+    private void recoverPresentationExit() {
+        try {
+            long last = history.getLong("presentation-exit-reported", 0);
+            List<ApplicationExitInfo> exits = getSystemService(ActivityManager.class)
+                .getHistoricalProcessExitReasons(getPackageName(), 0, 16);
+            long newest = last;
+            boolean traceSaved = false;
+            for (ApplicationExitInfo exit : exits) {
+                if (!(getPackageName() + ":presentation").equals(exit.getProcessName()) ||
+                    exit.getTimestamp() <= last) continue;
+                appendLog("\n" + Instant.ofEpochMilli(exit.getTimestamp()) +
+                    " [Vulkan WSI] Saída recuperada do Android · pid=" + exit.getPid() +
+                    " reason=" + exit.getReason() + " status=" + exit.getStatus() +
+                    " descrição=" + exit.getDescription() + "\n");
+                newest = Math.max(newest, exit.getTimestamp());
+                if (!traceSaved && exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                    try (InputStream stream = exit.getTraceInputStream()) {
+                        if (stream != null) {
+                            int limit = 1024 * 1024;
+                            byte[] data = stream.readNBytes(limit + 1);
+                            if (data.length <= limit) {
+                                Files.write(getFileStreamPath("presentation-exit-trace.pb").toPath(), data);
+                                traceSaved = true;
+                                appendLog("[Vulkan WSI] Tombstone no ZIP · pid=" + exit.getPid() + "\n");
+                            } else {
+                                appendLog("[Vulkan WSI] Tombstone excede 1 MiB. Metadados preservados.\n");
+                            }
+                        }
+                    } catch (IOException error) {
+                        appendLog("[Vulkan WSI] Falha ao recuperar tombstone: " + error + "\n");
+                    }
+                }
+            }
+            if (newest > last) history.edit().putLong("presentation-exit-reported", newest).apply();
+            post(() -> {
+                if (buttons.get(0).isEnabled()) enableLogActions(Files.isRegularFile(log));
+            });
+        } catch (IOException | RuntimeException error) {
+            android.util.Log.e("AscensionWSI", "Falha ao recuperar saída da apresentação", error);
+        }
     }
 
     private void toast(String text) {
